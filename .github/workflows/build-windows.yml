@@ -16,9 +16,12 @@ concurrency:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Run Python unit tests
@@ -28,7 +31,7 @@ jobs:
         working-directory: windows
         shell: pwsh
         run: .\build-exe.ps1 -Version 1.0.0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tl-x1-ring-remote-windows-exe
           path: |

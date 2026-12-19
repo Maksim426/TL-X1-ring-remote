@@ -359,6 +359,7 @@ class ConfigCommonTests(unittest.TestCase):
                 self.assertFalse(cmd_path.exists())
 
 
+@unittest.skipUnless(sys.platform != "win32", "Linux-only daemon tests (uses fcntl/grp/pwd)")
 class LinuxRingDaemonTests(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()

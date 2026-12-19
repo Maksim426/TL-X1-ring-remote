@@ -11,6 +11,12 @@ import win_input as WI
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if "--version" in sys.argv:
         print(f"TL-X1 Ring Remote Windows v{C.VERSION}")
         return 0

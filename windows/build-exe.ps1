@@ -2,6 +2,8 @@ param(
   [string]$Version = "1.0.0"
 )
 $ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 
 Write-Host "==> Сборка Пульт TL-X1 Windows (.exe) v$Version"
 python -m pip install --upgrade pip
@@ -11,7 +13,7 @@ python -m py_compile config.py win_input.py service.py gui.py main.py
 python main.py --version
 python main.py --check
 
-pyinstaller --noconfirm --clean --onefile --windowed `
+python -m PyInstaller --noconfirm --clean --onefile --windowed `
   --name "TL-X1-RingRemote-Windows" `
   --hidden-import pystray `
   --hidden-import pystray._win32 `
