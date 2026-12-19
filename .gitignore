@@ -1,7 +1,8 @@
-# Node / Web preview
+# Node / Web preview (Google AI Studio workspace)
 node_modules/
 dist/
 .vite/
+bun.lock
 
 # Python
 __pycache__/
@@ -9,6 +10,7 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.pytest_cache/
 linux/dist/
 windows/build/
 windows/dist/
@@ -24,6 +26,17 @@ android/local.properties
 *.aab
 *.jks
 *.keystore
+
+# Archives, logs, backups & temporary files
+*.log
+*.bak
+*.tmp
+*.corrupt-*.toml
+*.tar.gz
+*.zip
+*.deb
+*.exe
+SHA256SUMS*.txt
 
 # Env & secrets (never commit!)
 .env

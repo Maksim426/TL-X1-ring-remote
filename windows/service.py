@@ -12,6 +12,17 @@ import config as C
 import win_input as WI
 
 
+REPEATABLE = {"volume_up", "volume_down", "brightness_up", "brightness_down", "scroll"}
+REPEATABLE_KEYS = frozenset({
+    "KEY_UP", "KEY_DOWN", "KEY_LEFT", "KEY_RIGHT",
+    "KEY_PAGEUP", "KEY_PAGEDOWN", "KEY_BACKSPACE", "KEY_DELETE",
+})
+REPEAT_DELAY = 0.42
+REPEAT_INTERVAL = 0.14
+STUCK_KEY_TIMEOUT = 10.0
+LEARN_TIMEOUT = 10.0
+
+
 class WindowsRingService:
     def __init__(self, cfg: dict, on_state=None):
         self.cfg = C.normalize(cfg)
@@ -20,12 +31,20 @@ class WindowsRingService:
         self.devices: list[str] = []
         self.last_event = ""
         self.learn_callback = None
+        self.learn_until = 0.0
         self._pressed: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._running = False
         self._hook = WI.KeyboardHook(self._on_key_event)
         self._timer_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
+
+    @staticmethod
+    def _is_repeatable(action: str) -> bool:
+        head, _, rest = (action or "").partition(":")
+        if head in REPEATABLE:
+            return True
+        return head == "key" and rest.strip().upper() in REPEATABLE_KEYS
 
     @property
     def settings(self) -> dict:
@@ -66,12 +85,16 @@ class WindowsRingService:
         self._emit_state()
 
     def start_learn(self, callback):
-        self.learn_callback = callback
+        with self._lock:
+            self.learn_callback = callback
+            self.learn_until = time.monotonic() + LEARN_TIMEOUT
         self.last_event = "Нажмите кнопку на пульте TL-X1..."
         self._emit_state()
 
     def cancel_learn(self):
-        self.learn_callback = None
+        with self._lock:
+            self.learn_callback = None
+            self.learn_until = 0.0
         self._emit_state()
 
     def start(self):
@@ -88,6 +111,10 @@ class WindowsRingService:
     def stop(self):
         self._running = False
         self._hook.stop()
+        with self._lock:
+            self._pressed.clear()
+            self.learn_callback = None
+            self.learn_until = 0.0
         if self._timer_thread:
             self._timer_thread.join(timeout=1.0)
         if self._scan_thread:
@@ -96,15 +123,17 @@ class WindowsRingService:
     def _emit_state(self):
         if self.on_state is not None:
             try:
-                m = self.current_mode()
-                self.on_state({
-                    "mode_id": m.get("id", ""),
-                    "mode_name": m.get("name", ""),
-                    "devices": list(self.devices),
-                    "connected": bool(self.devices),
-                    "last_event": self.last_event,
-                    "learning": self.learn_callback is not None,
-                })
+                with self._lock:
+                    m = self.current_mode()
+                    state = {
+                        "mode_id": m.get("id", ""),
+                        "mode_name": m.get("name", ""),
+                        "devices": list(self.devices),
+                        "connected": bool(self.devices),
+                        "last_event": self.last_event,
+                        "learning": self.learn_callback is not None,
+                    }
+                self.on_state(state)
             except Exception:
                 pass
 
@@ -119,54 +148,77 @@ class WindowsRingService:
     def _timer_loop(self):
         while self._running:
             now = time.monotonic()
-            hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
-            mode_btn = self.settings.get("mode_button", "")
-            to_fire = []
+            to_fire: list[str] = []
+            notify_learn_expired = False
             with self._lock:
+                if self.learn_callback is not None and self.learn_until and now >= self.learn_until:
+                    self.learn_callback = None
+                    self.learn_until = 0.0
+                    self.last_event = "Время ожидания определения кнопки истекло"
+                    notify_learn_expired = True
+                hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
+                mode_btn = self.settings.get("mode_button", "")
                 for kname, st in list(self._pressed.items()):
-                    if kname == mode_btn and not st["hold_fired"] and now - st["t0"] >= hold_s:
-                        st["hold_fired"] = True
-                        to_fire.append("mode:next")
+                    if now - st["t0"] >= STUCK_KEY_TIMEOUT:
+                        self._pressed.pop(kname, None)
+                        continue
+                    if kname == mode_btn:
+                        if not st["hold_fired"] and now - st["t0"] >= hold_s:
+                            st["hold_fired"] = True
+                            to_fire.append("mode:next")
+                    elif st.get("repeat_at") is not None and now >= st["repeat_at"]:
+                        to_fire.append(st["action"])
+                        st["repeat_at"] = now + REPEAT_INTERVAL
+            if notify_learn_expired:
+                self._emit_state()
             for act in to_fire:
                 self.perform(act)
             time.sleep(0.04)
 
     def _on_key_event(self, kname: str, is_down: bool) -> bool:
-        if not self.settings.get("intercept_enabled", True):
-            return False
-
-        if self.learn_callback is not None and is_down:
-            cb = self.learn_callback
-            self.learn_callback = None
-            self.last_event = f"Определена кнопка: {kname}"
-            self._emit_state()
-            threading.Thread(target=cb, args=(kname,), daemon=True).start()
-            return True
-
-        mode_btn = self.settings.get("mode_button", "")
-        mapped_keys = set(self.cfg["keymap"].values())
-        if kname not in mapped_keys and kname != mode_btn:
-            return False
-
-        action = self.current_mode().get("buttons", {}).get(kname, "none")
-        if kname != mode_btn and (not action or action == "none"):
-            return False
-
         now = time.monotonic()
-        if is_down:
-            with self._lock:
+        with self._lock:
+            if not self.settings.get("intercept_enabled", True):
+                return False
+
+            if self.learn_callback is not None and is_down:
+                if self.learn_until and now >= self.learn_until:
+                    self.learn_callback = None
+                    self.learn_until = 0.0
+                else:
+                    cb = self.learn_callback
+                    self.learn_callback = None
+                    self.learn_until = 0.0
+                    self.last_event = f"Определена кнопка: {kname}"
+                    threading.Thread(target=cb, args=(kname,), daemon=True).start()
+                    threading.Thread(target=self._emit_state, daemon=True).start()
+                    return True
+
+            mode_btn = self.settings.get("mode_button", "")
+            mapped_keys = set(self.cfg["keymap"].values())
+            if kname not in mapped_keys and kname != mode_btn:
+                return False
+
+            action = self.current_mode().get("buttons", {}).get(kname, "none")
+            if kname != mode_btn and (not action or action == "none"):
+                return False
+
+            if is_down:
                 if kname in self._pressed:
                     return True
-                self._pressed[kname] = {"t0": now, "hold_fired": False}
-            self.last_event = f"Кнопка {kname}"
-            self._emit_state()
-            if kname != mode_btn:
-                threading.Thread(target=self.perform, args=(action,), daemon=True).start()
-            return True
+                entry = {"t0": now, "hold_fired": False, "repeat_at": None, "action": action}
+                if kname != mode_btn and self._is_repeatable(action):
+                    entry["repeat_at"] = now + REPEAT_DELAY
+                self._pressed[kname] = entry
+                self.last_event = f"Кнопка {kname}"
+                should_fire = kname != mode_btn
+            else:
+                st = self._pressed.pop(kname, None)
+                should_fire = bool(st and kname == mode_btn and not st["hold_fired"] and action and action != "none")
 
-        with self._lock:
-            st = self._pressed.pop(kname, None)
-        if st and kname == mode_btn and not st["hold_fired"] and action and action != "none":
+        if is_down:
+            self._emit_state()
+        if should_fire:
             threading.Thread(target=self.perform, args=(action,), daemon=True).start()
         return True
 
@@ -195,7 +247,12 @@ class WindowsRingService:
             elif head == "brightness_down":
                 self._set_brightness_delta(-10)
             elif head == "key":
-                WI.send_key_combo(rest.split("+"))
+                keys = [k.strip() for k in rest.split("+") if k.strip()]
+                unknown = [k for k in keys if k.upper() not in WI.KEY_TO_VK]
+                if unknown:
+                    self.last_event = f"Неизвестная клавиша: {', '.join(unknown)}"
+                    self._emit_state()
+                WI.send_key_combo(keys)
             elif head == "text":
                 WI.send_text(rest)
             elif head == "click":
@@ -203,20 +260,32 @@ class WindowsRingService:
             elif head == "scroll":
                 direction, _, amount = rest.partition(":")
                 n = int(amount) if amount.isdigit() else 3
-                WI.send_scroll(direction, n, invert=bool(self.settings.get("scroll_invert", False)))
+                WI.send_scroll(direction, max(1, min(50, n)), invert=bool(self.settings.get("scroll_invert", False)))
             elif head == "url":
                 url = rest.strip()
                 if url:
                     webbrowser.open(url if "://" in url else "https://" + url)
+                else:
+                    self.last_event = "Ошибка: пустой URL"
+                    self._emit_state()
             elif head == "exec":
-                subprocess.Popen(rest, shell=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if rest.strip():
+                    subprocess.Popen(rest, shell=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                else:
+                    self.last_event = "Ошибка: пустая команда exec"
+                    self._emit_state()
             elif head == "app":
                 target = rest.strip()
                 if target:
-                    if os.path.exists(target) and hasattr(os, "startfile"):
-                        os.startfile(target)  # type: ignore[attr-defined]
+                    unquoted = target.strip('"')
+                    if os.path.exists(unquoted) and hasattr(os, "startfile"):
+                        os.startfile(unquoted)  # type: ignore[attr-defined]
                     else:
-                        subprocess.Popen(shlex.split(target, posix=False), shell=False)
+                        argv = [p.strip('"') for p in shlex.split(target, posix=False)]
+                        subprocess.Popen(argv, shell=False)
+                else:
+                    self.last_event = "Ошибка: пустой путь к приложению"
+                    self._emit_state()
             elif head == "workspace":
                 if rest == "next":
                     WI.send_key_combo(["KEY_LEFTCTRL", "KEY_LEFTMETA", "KEY_RIGHT"])

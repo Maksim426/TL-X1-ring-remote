@@ -47,7 +47,10 @@ object BluetoothMonitor {
     }
 
     fun isAccessibilityEnabled(context: Context): Boolean {
-        val expected = "${context.packageName}/${RingAccessibilityService::class.java.name}"
+        val clsName = RingAccessibilityService::class.java.name
+        val shortName = clsName.removePrefix(context.packageName)
+        val expectedFull = "${context.packageName}/$clsName"
+        val expectedShort = "${context.packageName}/$shortName"
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -55,7 +58,8 @@ object BluetoothMonitor {
         val splitter = TextUtils.SimpleStringSplitter(':')
         splitter.setString(enabled)
         while (splitter.hasNext()) {
-            if (splitter.next().equals(expected, ignoreCase = true)) {
+            val item = splitter.next()
+            if (item.equals(expectedFull, ignoreCase = true) || item.equals(expectedShort, ignoreCase = true)) {
                 return true
             }
         }

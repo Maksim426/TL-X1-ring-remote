@@ -1,0 +1,725 @@
+"""Mock-based unit tests for the 7-button TL-X1 remote (Linux & Windows).
+
+Strictly verifies the real TL-X1 hardware layout:
+  D-pad: up (▲), left (◄), center (♡), right (►), down (▼)
+  Bottom row: power (⏻), camera (CAM)
+No touch surface, touchpad, or gesture logic exists in production code;
+legacy touch/gesture fields are tested solely for soft migration on load.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_module(mod_name: str, file_path: Path):
+    spec = importlib.util.spec_from_file_location(mod_name, str(file_path))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_fake_evdev():
+    """Minimal evdev mock with NO EV_ABS / BTN_TOUCH / ABS_MT_* / REL_X / REL_Y."""
+    ec = types.SimpleNamespace(
+        EV_SYN=0,
+        EV_KEY=1,
+        EV_REL=2,
+        SYN_DROPPED=3,
+        BUS_USB=3,
+        INPUT_PROP_POINTER=0,
+        REL_HWHEEL=6,
+        REL_WHEEL=8,
+        REL_WHEEL_HI_RES=11,
+        REL_HWHEEL_HI_RES=12,
+        BTN_LEFT=272,
+        BTN_RIGHT=273,
+        BTN_MIDDLE=274,
+        BTN_SIDE=275,
+        BTN_EXTRA=276,
+        KEY_ESC=1,
+        KEY_1=2,
+        KEY_2=3,
+        KEY_3=4,
+        KEY_4=5,
+        KEY_BACKSPACE=14,
+        KEY_TAB=15,
+        KEY_ENTER=28,
+        KEY_LEFTCTRL=29,
+        KEY_LEFTSHIFT=42,
+        KEY_LEFTALT=56,
+        KEY_SPACE=57,
+        KEY_F4=62,
+        KEY_F11=87,
+        KEY_UP=103,
+        KEY_PAGEUP=104,
+        KEY_LEFT=105,
+        KEY_RIGHT=106,
+        KEY_DOWN=108,
+        KEY_PAGEDOWN=109,
+        KEY_DELETE=111,
+        KEY_MUTE=113,
+        KEY_VOLUMEDOWN=114,
+        KEY_VOLUMEUP=115,
+        KEY_POWER=116,
+        KEY_LEFTMETA=125,
+        KEY_STOPCD=166,
+        KEY_NEXTSONG=163,
+        KEY_PLAYPAUSE=164,
+        KEY_PREVIOUSSONG=165,
+        KEY_CAMERA=212,
+        KEY_A=30,
+    )
+    key_map = {
+        v: k for k, v in vars(ec).items() if k.startswith(("KEY_", "BTN_")) and isinstance(v, int)
+    }
+    ec.KEY = dict(key_map)
+    ec.BTN = {v: k for k, v in vars(ec).items() if k.startswith("BTN_") and isinstance(v, int)}
+    ec.bytype = {ec.EV_KEY: dict(key_map)}
+    ec.ecodes = {k: v for k, v in vars(ec).items() if isinstance(v, int)}
+
+    class FakeUInput:
+        def __init__(self, events, name="fake", **kwargs):
+            self.events = events
+            self.name = name
+            self.kwargs = kwargs
+            self.writes: list[tuple[int, int, int]] = []
+            self.syns = 0
+            self.closed = False
+            self.device = SimpleNamespace(path=f"/dev/input/{name}")
+
+        def write(self, ev_type, code, value):
+            self.writes.append((ev_type, code, value))
+
+        def syn(self):
+            self.syns += 1
+
+        def close(self):
+            self.closed = True
+
+    class FakeInputDevice:
+        def __init__(self, path):
+            self.path = path
+            self.fd = 10
+            self.name = "TL-X1"
+            self.phys = "bt/tlx1"
+            self.info = SimpleNamespace(vendor=0x1111, product=0x2222)
+            self._caps = {ec.EV_KEY: [ec.KEY_VOLUMEUP]}
+            self.grabbed = False
+            self.closed = False
+
+        def capabilities(self, absinfo=False):
+            return self._caps
+
+        def grab(self):
+            self.grabbed = True
+
+        def ungrab(self):
+            self.grabbed = False
+
+        def close(self):
+            self.closed = True
+
+        def read(self):
+            return []
+
+    mod = types.ModuleType("evdev")
+    mod.ecodes = ec
+    mod.UInput = FakeUInput
+    mod.InputDevice = FakeInputDevice
+    return mod
+
+
+def _make_fake_win_input():
+    mod = types.ModuleType("win_input")
+    mod.IS_WINDOWS = False
+    mod.KEY_TO_VK = {
+        "KEY_VOLUMEUP": 0xAF,
+        "KEY_VOLUMEDOWN": 0xAE,
+        "KEY_MUTE": 0xAD,
+        "KEY_PLAYPAUSE": 0xB3,
+        "KEY_NEXTSONG": 0xB0,
+        "KEY_PREVIOUSSONG": 0xB1,
+        "KEY_STOPCD": 0xB2,
+        "KEY_UP": 0x26,
+        "KEY_DOWN": 0x28,
+        "KEY_LEFT": 0x25,
+        "KEY_RIGHT": 0x27,
+        "KEY_ENTER": 0x0D,
+        "KEY_ESC": 0x1B,
+        "KEY_SPACE": 0x20,
+        "KEY_LEFTALT": 0xA4,
+        "KEY_LEFTSHIFT": 0xA0,
+        "KEY_LEFTCTRL": 0xA2,
+        "KEY_LEFTMETA": 0x5B,
+        "KEY_TAB": 0x09,
+        "KEY_F4": 0x73,
+        "KEY_F11": 0x7A,
+        "KEY_L": 0x4C,
+    }
+    mod.sent_keys: list[list[str]] = []
+    mod.sent_texts: list[str] = []
+    mod.sent_clicks: list[str] = []
+    mod.sent_scrolls: list[tuple[str, int, bool]] = []
+
+    class FakeHook:
+        def __init__(self, callback):
+            self.callback = callback
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+        def stop(self):
+            self.started = False
+
+    mod.KeyboardHook = FakeHook
+    mod.detect_tlx1_devices = lambda: []
+    mod.send_key_combo = lambda keys: mod.sent_keys.append(list(keys))
+    mod.send_text = lambda text: mod.sent_texts.append(text)
+    mod.send_click = lambda btn: mod.sent_clicks.append(btn)
+    mod.send_scroll = lambda d, n, invert=False: mod.sent_scrolls.append((d, n, invert))
+    return mod
+
+
+def _legacy_toml() -> str:
+    return """\
+[settings]
+mode_button = "KEY_NEXTSONG"
+hold_ms = 50
+touch_invert_x = true
+touch_invert_y = true
+scroll_sensitivity = 0.08
+scroll_invert = true
+default_mode = "legacy_mode"
+
+[keymap]
+up = "KEY_VOLUMEUP"
+left = "KEY_PREVIOUSSONG"
+center = "KEY_PLAYPAUSE"
+right = "KEY_NEXTSONG"
+down = "KEY_VOLUMEDOWN"
+power = "KEY_POWER"
+camera = "KEY_CAMERA"
+
+[buttons]
+KEY_VOLUMEUP = "Вверх"
+
+[[modes]]
+id = "legacy_mode"
+name = "Старый режим"
+emoji = "🎮"
+touch = "scroll"
+
+[modes.buttons]
+KEY_VOLUMEUP = "key:KEY_A"
+KEY_PLAYPAUSE = "media_play_pause"
+
+[modes.gestures]
+swipe_up = "volume_up"
+swipe_down = "volume_down"
+tap = "click:left"
+double_tap = "media_play_pause"
+hold = "mode:next"
+"""
+
+
+class ConfigCommonTests(unittest.TestCase):
+    def setUp(self):
+        self.linux_cfg = _load_module("tlx1_linux_config", ROOT / "linux" / "config.py")
+        self.win_cfg = _load_module("tlx1_win_config", ROOT / "windows" / "config.py")
+
+    def test_exact_seven_physical_buttons_and_glyphs(self):
+        expected_ids = ["up", "left", "center", "right", "down", "power", "camera"]
+        for mod in (self.linux_cfg, self.win_cfg):
+            slots = mod.PHYSICAL_SLOTS
+            self.assertEqual(len(slots), 7)
+            self.assertEqual([s[0] for s in slots], expected_ids)
+            glyphs = {s[0]: s[1] for s in slots}
+            self.assertEqual(glyphs["center"], "♡")
+            self.assertEqual(glyphs["power"], "⏻")
+            self.assertEqual(len(mod.BUTTON_LABELS), 7)
+            self.assertEqual(mod.default_config()["settings"]["default_mode"], "media")
+
+    def test_no_touch_or_gesture_fields_in_defaults_or_dump(self):
+        forbidden = ("touch_invert_x", "touch_invert_y", "scroll_sensitivity", "gestures", "touch =")
+        for mod in (self.linux_cfg, self.win_cfg):
+            cfg = mod.default_config()
+            for key in ("touch_invert_x", "touch_invert_y", "scroll_sensitivity"):
+                self.assertNotIn(key, cfg["settings"])
+            for mode in cfg["modes"]:
+                self.assertNotIn("touch", mode)
+                self.assertNotIn("gestures", mode)
+            dumped = mod.dumps_config(cfg)
+            for token in forbidden:
+                self.assertNotIn(token, dumped)
+
+    def test_legacy_config_migration_drops_touch_and_gestures(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "legacy.toml"
+            p.write_text(_legacy_toml(), encoding="utf-8")
+            for mod in (self.linux_cfg, self.win_cfg):
+                loaded = mod.load_config_file(p)
+                self.assertEqual(loaded["settings"]["hold_ms"], 250)  # clamped from 50
+                self.assertTrue(loaded["settings"]["scroll_invert"])
+                self.assertNotIn("touch_invert_x", loaded["settings"])
+                self.assertNotIn("touch_invert_y", loaded["settings"])
+                self.assertNotIn("scroll_sensitivity", loaded["settings"])
+                mode = loaded["modes"][0]
+                self.assertEqual(mode["id"], "legacy_mode")
+                self.assertEqual(mode["icon"], "applications-games-symbolic")
+                self.assertNotIn("touch", mode)
+                self.assertNotIn("gestures", mode)
+                self.assertEqual(mode["buttons"]["KEY_VOLUMEUP"], "key:KEY_A")
+                dumped = mod.dumps_config(loaded)
+                for old in ("touch_invert", "scroll_sensitivity", "gestures", "swipe_up", "double_tap", "touch ="):
+                    self.assertNotIn(old, dumped)
+
+    def test_action_parse_and_build_edge_cases(self):
+        for mod in (self.linux_cfg, self.win_cfg):
+            self.assertEqual(mod.parse_action(""), ("none", None))
+            self.assertEqual(mod.parse_action("none"), ("none", None))
+            self.assertEqual(mod.parse_action("media_play_pause"), ("media_play_pause", None))
+            self.assertEqual(mod.parse_action("click:left"), ("click_left", None))
+            self.assertEqual(mod.parse_action("exec:"), ("none", None))
+            self.assertEqual(mod.parse_action("exec:echo ok"), ("exec", "echo ok"))
+            self.assertEqual(mod.parse_action("workspace:0"), ("workspace_num", 1))
+            self.assertEqual(mod.parse_action("workspace:250"), ("workspace_num", 99))
+            self.assertEqual(mod.parse_action("scroll:up:0"), ("scroll_up", 1))
+            self.assertEqual(mod.parse_action("scroll:up:999"), ("scroll_up", 50))
+            self.assertEqual(mod.parse_action("scroll:up:bad"), ("scroll_up", 3))
+            self.assertEqual(mod.parse_action("mode:set:game"), ("mode_set", "game"))
+            self.assertEqual(mod.build_action("mode_set", "   "), "none")
+            self.assertEqual(mod.build_action("workspace_num", 0), "workspace:1")
+            self.assertEqual(mod.build_action("workspace_num", 250), "workspace:99")
+            self.assertEqual(mod.build_action("scroll_down", 999), "scroll:down:50")
+            self.assertEqual(mod.build_action("exec", "   "), "none")
+            self.assertEqual(mod.build_action("raw", "custom:act"), "custom:act")
+
+    def test_bom_corrupt_backup_profile_sanitization_and_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            bom_file = tdir / "bom.toml"
+            text = self.linux_cfg.dumps_config(self.linux_cfg.default_config())
+            bom_file.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+
+            from_linux = self.linux_cfg.load_config_file(bom_file)
+            win_file = tdir / "win.toml"
+            win_file.write_text(self.win_cfg.dumps_config(from_linux), encoding="utf-8")
+            from_win = self.win_cfg.load_config_file(win_file)
+            back_linux = self.linux_cfg.normalize(from_win)
+            self.assertEqual(back_linux["keymap"], self.linux_cfg.DEFAULT_KEYMAP)
+            self.assertEqual(len(back_linux["modes"]), len(from_linux["modes"]))
+
+            for mod in (self.linux_cfg, self.win_cfg):
+                self.assertEqual(mod.sanitize_profile_name(' ../bad:name*"? '), "bad name")
+                self.assertEqual(len(mod.sanitize_profile_name("a" * 100)), 64)
+
+            corrupt = tdir / "config.toml"
+            corrupt.write_text("[settings\nbroken", encoding="utf-8")
+            with patch.object(self.linux_cfg, "CONFIG_DIR", tdir), \
+                 patch.object(self.linux_cfg, "CONFIG_PATH", corrupt):
+                cfg, err = self.linux_cfg.load_config_safe()
+                self.assertIsNotNone(err)
+                self.assertEqual(cfg["settings"]["default_mode"], "media")
+                bak = self.linux_cfg.backup_corrupt_config()
+                self.assertIsNotNone(bak)
+                assert bak is not None
+                self.assertTrue(bak.exists())
+                self.assertEqual(bak.read_text(encoding="utf-8"), "[settings\nbroken")
+
+    def test_linux_ipc_queue_and_legacy_cmd_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            cmd_dir = tdir / "cmds"
+            cmd_path = tdir / "cmd.json"
+            with patch.object(self.linux_cfg, "CMD_DIR", cmd_dir), \
+                 patch.object(self.linux_cfg, "CMD_PATH", cmd_path):
+                cmd_path.write_text(json.dumps({"cmd": "prev_mode"}), encoding="utf-8")
+                self.linux_cfg.send_cmd({"cmd": "next_mode"})
+                self.linux_cfg.send_cmd({"cmd": "set_mode", "mode_id": "game"})
+                cmds = self.linux_cfg.pop_cmds()
+                self.assertEqual([c["cmd"] for c in cmds], ["prev_mode", "next_mode", "set_mode"])
+                self.assertEqual(self.linux_cfg.pop_cmds(), [])
+                self.assertFalse(cmd_path.exists())
+
+
+class LinuxRingDaemonTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.tdir = Path(self.td.name)
+        self.fake_evdev = _make_fake_evdev()
+        self.orig_evdev = sys.modules.get("evdev")
+        self.orig_config = sys.modules.get("config")
+        sys.modules["evdev"] = self.fake_evdev
+
+        self.cfg_mod = _load_module("config", ROOT / "linux" / "config.py")
+        self.cfg_mod.CONFIG_DIR = self.tdir
+        self.cfg_mod.CONFIG_PATH = self.tdir / "config.toml"
+        self.cfg_mod.RUNTIME_DIR = self.tdir / "run"
+        self.cfg_mod.STATE_PATH = self.cfg_mod.RUNTIME_DIR / "state.json"
+        self.cfg_mod.CMD_PATH = self.cfg_mod.RUNTIME_DIR / "cmd.json"
+        self.cfg_mod.CMD_DIR = self.cfg_mod.RUNTIME_DIR / "cmds"
+        self.cfg_mod.LOCK_PATH = self.cfg_mod.RUNTIME_DIR / "daemon.lock"
+        self.cfg_mod.save_config(self.cfg_mod.default_config())
+
+        self.ringd = _load_module("tlx1_ringd", ROOT / "linux" / "ringd.py")
+        self.ec = self.fake_evdev.ecodes
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            self.daemon = self.ringd.RingDaemon()
+        self.daemon.have_wpctl = False
+        self.daemon.have_pactl = False
+        self.daemon.have_qs = False
+        self.daemon.have_notify_send = False
+        self.daemon.have_hyprctl = False
+
+    def tearDown(self):
+        if self.orig_evdev is None:
+            sys.modules.pop("evdev", None)
+        else:
+            sys.modules["evdev"] = self.orig_evdev
+        if self.orig_config is None:
+            sys.modules.pop("config", None)
+        else:
+            sys.modules["config"] = self.orig_config
+        self.td.cleanup()
+
+    def _dev_info(self, fd=10, role="keys", has_hires_v=False, has_hires_h=False):
+        dev = self.fake_evdev.InputDevice(f"/dev/input/event{fd}")
+        dev.fd = fd
+        info = {
+            "dev": dev,
+            "role": role,
+            "name": "TL-X1",
+            "ident": (1, fd),
+            "has_hires_wheel": has_hires_v,
+            "has_hires_hwheel": has_hires_h,
+        }
+        self.daemon.devices[fd] = info
+        self.daemon.tracked.add((1, fd))
+        return info
+
+    def test_uinput_mouse_has_no_pointer_xy_or_abs(self):
+        ev = self.daemon.uinput_mouse.events
+        self.assertIn(self.ec.EV_KEY, ev)
+        self.assertIn(self.ec.EV_REL, ev)
+        self.assertEqual(len(ev), 2)
+        self.assertEqual(
+            set(ev[self.ec.EV_REL]),
+            {
+                self.ec.REL_WHEEL,
+                self.ec.REL_HWHEEL,
+                self.ec.REL_WHEEL_HI_RES,
+                self.ec.REL_HWHEEL_HI_RES,
+            },
+        )
+
+    def test_self_device_and_role_filtering(self):
+        self_dev = SimpleNamespace(
+            phys="ring-remote/keyboard",
+            name="TL-X1 fake",
+            info=SimpleNamespace(vendor=0x1209, product=0x5252),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [self.ec.KEY_A]},
+        )
+        self.assertTrue(self.daemon._is_self_device(self_dev))
+        self.assertIsNone(self.daemon._ring_role(self_dev))
+
+        abs_only = SimpleNamespace(
+            phys="bt/tlx1",
+            name="TL-X1",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {3: [0, 1]},  # EV_ABS only
+        )
+        self.assertIsNone(self.daemon._ring_role(abs_only))
+
+        keys_dev = SimpleNamespace(
+            phys="bt/tlx1",
+            name="TL-X1 Consumer Control",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [self.ec.KEY_VOLUMEUP]},
+        )
+        self.assertEqual(self.daemon._ring_role(keys_dev), "keys")
+
+        wheel_dev = SimpleNamespace(
+            phys="bt/tlx1",
+            name="TL-X1 Mouse",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_REL: [self.ec.REL_WHEEL]},
+        )
+        self.assertEqual(self.daemon._ring_role(wheel_dev), "wheel")
+
+        other_dev = SimpleNamespace(
+            phys="usb/kbd",
+            name="Logitech Keyboard",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [self.ec.KEY_A]},
+        )
+        self.assertIsNone(self.daemon._ring_role(other_dev))
+
+    def test_handle_rel_hires_no_double_count_and_per_fd_detent(self):
+        info_a = self._dev_info(fd=10, role="wheel", has_hires_v=True)
+        info_b = self._dev_info(fd=11, role="wheel", has_hires_v=True)
+
+        # Low-res REL_WHEEL must be ignored when HI_RES is present
+        self.daemon.handle_rel(SimpleNamespace(code=self.ec.REL_WHEEL, value=1), info_a)
+        self.assertEqual(self.daemon.uinput_mouse.writes, [])
+
+        # Accumulate 60 + 60 per-fd; only fd 10 hits detent (120)
+        self.daemon.handle_rel(SimpleNamespace(code=self.ec.REL_WHEEL_HI_RES, value=60), info_a)
+        self.daemon.handle_rel(SimpleNamespace(code=self.ec.REL_WHEEL_HI_RES, value=60), info_b)
+        self.assertEqual(self.daemon.wheel_detent_y[10], 60)
+        self.assertEqual(self.daemon.wheel_detent_y[11], 60)
+        self.assertFalse(any(c == self.ec.REL_WHEEL for _, c, _ in self.daemon.uinput_mouse.writes))
+
+        self.daemon.handle_rel(SimpleNamespace(code=self.ec.REL_WHEEL_HI_RES, value=60), info_a)
+        self.assertEqual(self.daemon.wheel_detent_y[10], 0)
+        self.assertTrue(any(c == self.ec.REL_WHEEL and v == 1 for _, c, v in self.daemon.uinput_mouse.writes))
+
+    def test_button_state_machine_repeat_mode_hold_and_learn(self):
+        info = self._dev_info(fd=10, role="keys")
+        actions: list[str] = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+
+        # Normal button press fires immediately and ignores val==2 autorepeat
+        self.daemon.handle_button(info, self.ec.KEY_VOLUMEUP, 1, 1.0)
+        self.daemon.handle_button(info, self.ec.KEY_VOLUMEUP, 2, 1.1)
+        self.assertEqual(actions, ["volume_up"])
+
+        # Timer triggers repeat after REPEAT_DELAY
+        self.daemon.process_timers(1.0 + self.ringd.REPEAT_DELAY + 0.01)
+        self.assertEqual(actions, ["volume_up", "volume_up"])
+
+        # Release cancels repeat
+        self.daemon.handle_button(info, self.ec.KEY_VOLUMEUP, 0, 1.5)
+        self.daemon.process_timers(2.5)
+        self.assertEqual(len(actions), 2)
+
+        # Short press on mode_button runs mapped action on release
+        actions.clear()
+        self.daemon.handle_button(info, self.ec.KEY_NEXTSONG, 1, 3.0)
+        self.assertEqual(actions, [])
+        self.daemon.handle_button(info, self.ec.KEY_NEXTSONG, 0, 3.2)
+        self.assertEqual(actions, ["media_next"])
+
+        # Hold on mode_button switches mode and suppresses short-press action on release
+        actions.clear()
+        self.daemon.handle_button(info, self.ec.KEY_NEXTSONG, 1, 4.0)
+        self.daemon.process_timers(4.8)
+        self.assertEqual(actions, ["mode:next"])
+        self.daemon.handle_button(info, self.ec.KEY_NEXTSONG, 0, 5.0)
+        self.assertEqual(actions, ["mode:next"])
+
+        # Learn mode captures next button press
+        self.daemon.learn_until = 6.0 + self.ringd.LEARN_TIMEOUT
+        self.daemon.handle_button(info, self.ec.KEY_CAMERA, 1, 6.5)
+        self.assertEqual(self.daemon.learned_key, "KEY_CAMERA")
+        self.assertEqual(self.daemon.learned_seq, 1)
+        self.assertEqual(self.daemon.learn_until, 0.0)
+
+        # Learn timeout clears learn_until cleanly
+        self.daemon.learn_until = 10.0
+        self.daemon.process_timers(10.0)
+        self.assertEqual(self.daemon.learn_until, 0.0)
+        self.assertIn("истекло", self.daemon.last_event)
+
+    def test_syn_dropped_and_drop_device_clear_only_target_fd(self):
+        info_a = self._dev_info(fd=10, role="wheel", has_hires_v=True)
+        info_b = self._dev_info(fd=11, role="wheel", has_hires_v=True)
+        self.daemon.btn[(10, self.ec.KEY_VOLUMEUP)] = {"t0": 1.0}
+        self.daemon.btn[(11, self.ec.KEY_VOLUMEDOWN)] = {"t0": 1.0}
+        self.daemon.wheel_detent_y[10] = 80
+        self.daemon.wheel_detent_y[11] = 40
+
+        syn_dropped = SimpleNamespace(type=self.ec.EV_SYN, code=self.ec.SYN_DROPPED, value=0)
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info_a, syn_dropped, 2.0)
+
+        self.assertNotIn((10, self.ec.KEY_VOLUMEUP), self.daemon.btn)
+        self.assertNotIn(10, self.daemon.wheel_detent_y)
+        self.assertIn((11, self.ec.KEY_VOLUMEDOWN), self.daemon.btn)
+        self.assertEqual(self.daemon.wheel_detent_y[11], 40)
+
+        with redirect_stderr(io.StringIO()):
+            self.daemon.drop_device(11)
+        self.assertNotIn((11, self.ec.KEY_VOLUMEDOWN), self.daemon.btn)
+        self.assertNotIn(11, self.daemon.wheel_detent_y)
+        self.assertTrue(info_b["dev"].closed)
+        self.assertNotIn((1, 11), self.daemon.tracked)
+
+    def test_held_counts_refcount_and_shutdown_cleanup(self):
+        self.daemon._ui_key_press([self.ec.KEY_A], hold=0.05)
+        self.daemon._ui_key_press([self.ec.KEY_A], hold=0.05)
+        self.assertEqual(self.daemon._held_counts[self.ec.KEY_A], 2)
+
+        self.daemon._flush_releases([self.ec.KEY_A])
+        self.assertEqual(self.daemon._held_counts[self.ec.KEY_A], 1)
+        self.assertFalse(any(c == self.ec.KEY_A and v == 0 for _, c, v in self.daemon.uinput_kbd.writes))
+
+        self.daemon.write_state(force=True)
+        self.assertTrue(self.cfg_mod.STATE_PATH.exists())
+        with redirect_stderr(io.StringIO()):
+            self.daemon.shutdown()
+        self.assertEqual(self.daemon._held_counts, {})
+        self.assertTrue(any(c == self.ec.KEY_A and v == 0 for _, c, v in self.daemon.uinput_kbd.writes))
+        self.assertTrue(self.daemon.uinput_kbd.closed)
+        self.assertTrue(self.daemon.uinput_mouse.closed)
+        self.assertFalse(self.cfg_mod.STATE_PATH.exists())
+
+    def test_reload_keeps_previous_config_on_corrupt_toml(self):
+        original_mode = self.daemon.current_mode()["id"]
+        self.cfg_mod.CONFIG_PATH.write_text("[settings\ninvalid", encoding="utf-8")
+        self.daemon.force_reload = True
+        with redirect_stderr(io.StringIO()):
+            self.daemon.reload_if_needed()
+        self.assertEqual(self.daemon.current_mode()["id"], original_mode)
+        self.assertTrue(self.daemon.last_error)
+
+    def test_empty_and_unknown_actions_log_without_crashing(self):
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            self.daemon.perform("exec:   ")
+            self.daemon.perform("app:")
+            self.daemon.perform("url:")
+            self.daemon.perform("key:KEY_DOES_NOT_EXIST")
+            self.daemon.perform("scroll:diagonal:3")
+            self.daemon.perform("unknown:thing")
+        out = buf.getvalue()
+        self.assertIn("exec: пустая команда", out)
+        self.assertIn("app: пустое имя", out)
+        self.assertIn("url: пустой адрес", out)
+        self.assertIn("неизвестные клавиши", out)
+        self.assertIn("неверное направление", out)
+        self.assertIn("неизвестное действие", out)
+
+
+class WindowsServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.orig_config = sys.modules.get("config")
+        self.orig_win_input = sys.modules.get("win_input")
+        self.cfg_mod = _load_module("config", ROOT / "windows" / "config.py")
+        self.fake_wi = _make_fake_win_input()
+        sys.modules["win_input"] = self.fake_wi
+        self.svc_mod = _load_module("tlx1_win_service", ROOT / "windows" / "service.py")
+        self.svc = self.svc_mod.WindowsRingService(self.cfg_mod.default_config())
+
+    def tearDown(self):
+        if self.orig_config is None:
+            sys.modules.pop("config", None)
+        else:
+            sys.modules["config"] = self.orig_config
+        if self.orig_win_input is None:
+            sys.modules.pop("win_input", None)
+        else:
+            sys.modules["win_input"] = self.orig_win_input
+
+    def test_passthrough_and_interception(self):
+        self.assertFalse(self.svc._on_key_event("KEY_A", True))
+        with patch.object(self.svc, "perform") as perf:
+            self.assertTrue(self.svc._on_key_event("KEY_VOLUMEUP", True))
+            self.assertTrue(self.svc._on_key_event("KEY_VOLUMEUP", False))
+            time.sleep(0.05)
+            perf.assert_called_once_with("volume_up")
+
+    def test_mode_button_short_and_hold(self):
+        # Short press
+        with patch.object(self.svc, "perform") as perf:
+            self.assertTrue(self.svc._on_key_event("KEY_NEXTSONG", True))
+            self.assertTrue(self.svc._on_key_event("KEY_NEXTSONG", False))
+            time.sleep(0.05)
+            perf.assert_called_once_with("media_next")
+
+        # Hold fires mode:next via timer loop
+        self.svc._running = True
+        self.assertTrue(self.svc._on_key_event("KEY_NEXTSONG", True))
+        self.svc._pressed["KEY_NEXTSONG"]["t0"] = time.monotonic() - 2.0
+        t = self.svc_mod.threading.Thread(target=self.svc._timer_loop, daemon=True)
+        t.start()
+        time.sleep(0.08)
+        self.svc._running = False
+        t.join(timeout=1.0)
+        self.assertEqual(self.svc.current_mode()["id"], "arrows")
+
+        # Releasing after hold must not fire short action
+        with patch.object(self.svc, "perform") as perf:
+            self.assertTrue(self.svc._on_key_event("KEY_NEXTSONG", False))
+            time.sleep(0.03)
+            perf.assert_not_called()
+
+    def test_repeat_and_stuck_key_timeout(self):
+        fired: list[str] = []
+        self.svc.perform = fired.append  # type: ignore[method-assign]
+        now = time.monotonic()
+        self.svc._pressed["KEY_VOLUMEUP"] = {
+            "t0": now - 0.5,
+            "hold_fired": False,
+            "repeat_at": now - 0.01,
+            "action": "volume_up",
+        }
+        self.svc._pressed["KEY_VOLUMEDOWN"] = {
+            "t0": now - (self.svc_mod.STUCK_KEY_TIMEOUT + 1.0),
+            "hold_fired": False,
+            "repeat_at": now - 0.01,
+            "action": "volume_down",
+        }
+        self.svc._running = True
+        t = self.svc_mod.threading.Thread(target=self.svc._timer_loop, daemon=True)
+        t.start()
+        time.sleep(0.08)
+        self.svc._running = False
+        t.join(timeout=1.0)
+        self.assertIn("volume_up", fired)
+        self.assertNotIn("volume_down", fired)
+        self.assertNotIn("KEY_VOLUMEDOWN", self.svc._pressed)
+
+    def test_learn_capture_cancel_and_timeout(self):
+        captured: list[str] = []
+        self.svc.start_learn(captured.append)
+        self.assertTrue(self.svc._on_key_event("KEY_CAMERA", True))
+        time.sleep(0.05)
+        self.assertEqual(captured, ["KEY_CAMERA"])
+        self.assertIsNone(self.svc.learn_callback)
+
+        self.svc.start_learn(captured.append)
+        self.svc.cancel_learn()
+        self.assertIsNone(self.svc.learn_callback)
+
+        self.svc.start_learn(captured.append)
+        self.svc.learn_until = time.monotonic() - 1.0
+        self.svc._running = True
+        t = self.svc_mod.threading.Thread(target=self.svc._timer_loop, daemon=True)
+        t.start()
+        time.sleep(0.08)
+        self.svc._running = False
+        t.join(timeout=1.0)
+        self.assertIsNone(self.svc.learn_callback)
+        self.assertIn("истекло", self.svc.last_event)
+
+    def test_empty_and_unknown_actions_set_error_event(self):
+        self.svc.perform("exec:   ")
+        self.assertIn("exec", self.svc.last_event)
+        self.svc.perform("app:   ")
+        self.assertIn("приложени", self.svc.last_event)
+        self.svc.perform("url:   ")
+        self.assertIn("URL", self.svc.last_event)
+        self.svc.perform("key:KEY_NO_SUCH")
+        self.assertIn("KEY_NO_SUCH", self.svc.last_event)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

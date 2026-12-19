@@ -2,8 +2,15 @@
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="${1:-1.0.0}"
-OUT_DIR="${2:-$SRC_DIR/dist}"
+RAW_VERSION="${1:-1.0.0}"
+VERSION="${RAW_VERSION#v}"
+if [[ ! "$VERSION" =~ ^[0-9] ]]; then
+  VERSION="1.0.0~${VERSION}"
+fi
+VERSION="$(printf '%s' "$VERSION" | tr -c '0-9A-Za-z.+~:-' '-')"
+OUT_ARG="${2:-$SRC_DIR/dist}"
+mkdir -p "$OUT_ARG"
+OUT_DIR="$(cd "$OUT_ARG" && pwd)"
 PKG_NAME="tl-x1-ring-remote"
 BUILD_ROOT="$OUT_DIR/${PKG_NAME}_${VERSION}_all"
 
@@ -61,9 +68,9 @@ Architecture: all
 Depends: python3 (>= 3.11), python3-evdev, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: wireplumber | pulseaudio-utils, brightnessctl, wtype | xdotool, libnotify-bin, xdg-utils
 Maintainer: TL-X1 Ring Remote Contributors
-Description: Управление миниатюрным Bluetooth-пультом TL-X1
- Перехватывает HID-интерфейсы пульта-кольца TL-X1, распознаёт нажатия,
- удержания, свайпы и тапы и переназначает их через виртуальные устройства uinput.
+Description: Управление 7-кнопочным Bluetooth-пультом TL-X1
+ Перехватывает нажатия физических кнопок пульта TL-X1 (▲ ◄ ♡ ► ▼, ⏻, камера),
+ поддерживает режимы, удержание смены режима и автоповтор через uinput.
  Поддерживает Hyprland/Caelestia и другие рабочие столы Linux.
 EOF
 

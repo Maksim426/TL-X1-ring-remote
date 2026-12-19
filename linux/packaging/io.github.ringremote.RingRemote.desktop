@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Кольцо-пульт TL-X1
-GenericName=TL-X1 Ring Remote
-Comment=Управление миниатюрным Bluetooth-пультом TL-X1
+Name=Пульт TL-X1
+GenericName=TL-X1 Remote
+Comment=Управление 7-кнопочным Bluetooth-пультом TL-X1
 Exec=ring-remote
-Icon=input-mouse-symbolic
+Icon=audio-headphones-symbolic
 Terminal=false
 Categories=Utility;Settings;HardwareSettings;
-Keywords=TL-X1;ring;remote;bluetooth;кольцо;пульт;
+Keywords=TL-X1;ring;remote;bluetooth;пульт;
 StartupNotify=true

@@ -22,11 +22,11 @@ class RingAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val holdRunnables = mutableMapOf<String, Runnable>()
     private val holdFired = mutableSetOf<String>()
-    private lateinit var audioManager: AudioManager
+    private var audioManager: AudioManager? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ConfigRepository.ensureLoaded(this)
         ConfigRepository.postEvent("Служба TL-X1 активна")
     }
@@ -35,23 +35,42 @@ class RingAccessibilityService : AccessibilityService() {
         // Реагируем на аппаратные клавиши пульта в onKeyEvent
     }
 
-    override fun onInterrupt() {
+    private fun clearHoldTimers() {
         holdRunnables.values.forEach { handler.removeCallbacks(it) }
         holdRunnables.clear()
         holdFired.clear()
+    }
+
+    override fun onInterrupt() {
+        clearHoldTimers()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearHoldTimers()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        clearHoldTimers()
+        super.onDestroy()
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val cfg = ConfigRepository.ensureLoaded(this)
         val keyName = androidKeyToRingKey(event.keyCode) ?: return false
 
+        // Защита от повторного перехвата программно инжектированных событий без физического устройства
+        if (event.device == null && event.deviceId < 0) return false
+
+        val isTlx1Device = event.device?.name?.contains("TL-X1", ignoreCase = true) == true
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (ConfigRepository.consumeLearning(keyName)) {
-                return true
+            if (isTlx1Device || keyName !in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
+                if (ConfigRepository.consumeLearning(keyName)) {
+                    return true
+                }
             }
         }
 
-        val isTlx1Device = event.device?.name?.contains("TL-X1", ignoreCase = true) == true
         val modeBtn = cfg.settings.modeButton
         val mapped = cfg.keymap.values.contains(keyName) || keyName == modeBtn
         if (!mapped) return false
@@ -62,7 +81,11 @@ class RingAccessibilityService : AccessibilityService() {
         val mode = activeMode(cfg.modes, ConfigRepository.activeModeId.value) ?: return false
         val action = mode.buttons[keyName] ?: "none"
 
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount > 0) {
+                // Поглощаем автоповтор, чтобы KEY_NEXTSONG не утекал в плеер во время удержания
+                return keyName == modeBtn || action != "none"
+            }
             ConfigRepository.postEvent("Кнопка $keyName")
             if (keyName == modeBtn) {
                 holdFired.remove(keyName)
@@ -106,18 +129,26 @@ class RingAccessibilityService : AccessibilityService() {
         val rest = if (a.contains(':')) a.substringAfter(':') else ""
 
         when (head) {
-            "volume_up" -> audioManager.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-            "volume_down" -> audioManager.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-            "volume_mute" -> audioManager.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+            "volume_up" -> audioManager?.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            "volume_down" -> audioManager?.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            "volume_mute" -> audioManager?.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
             "media_play_pause" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             "media_next" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             "media_prev" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             "media_stop" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
             "scroll" -> {
                 val dir = rest.substringBefore(':')
-                dispatchSwipeGesture(dir)
+                val inv = ConfigRepository.configFlow.value.settings.scrollInvert
+                val actualDir = if (inv) when (dir) {
+                    "up" -> "down"
+                    "down" -> "up"
+                    "left" -> "right"
+                    "right" -> "left"
+                    else -> dir
+                } else dir
+                dispatchScreenScroll(actualDir)
             }
-            "click" -> dispatchTapCenter()
+            "click" -> dispatchCenterPress()
             "url" -> {
                 if (rest.isNotBlank()) {
                     val uri = Uri.parse(if (rest.contains("://")) rest else "https://$rest")
@@ -134,7 +165,7 @@ class RingAccessibilityService : AccessibilityService() {
             "key" -> when (rest.uppercase()) {
                 "KEY_BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
                 "KEY_HOMEPAGE" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                "KEY_ENTER" -> dispatchTapCenter()
+                "KEY_ENTER" -> dispatchCenterPress()
             }
             "window" -> when (rest) {
                 "next", "prev" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
@@ -156,19 +187,20 @@ class RingAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchMediaKey(code: Int) {
+        val am = audioManager ?: return
         val now = SystemClock.uptimeMillis()
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
     }
 
-    private fun dispatchTapCenter() {
+    private fun dispatchCenterPress() {
         val dm = resources.displayMetrics
         val path = Path().apply { moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.5f) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 60)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun dispatchSwipeGesture(direction: String) {
+    private fun dispatchScreenScroll(direction: String) {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()

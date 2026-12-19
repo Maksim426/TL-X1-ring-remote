@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""ringd — фоновый демон миниатюрного пульта-кольца TL-X1 для Linux.
+"""ringd — фоновый демон 7-кнопочного Bluetooth-пульта TL-X1 для Linux.
 
-Перехватывает HID-интерфейсы кольца TL-X1 (кнопки, сенсорную поверхность,
-мышиный и клавиатурный интерфейсы), распознаёт нажатия/удержания/свайпы/тапы
-и выполняет действия из конфига. Поддерживает Hyprland + Caelestia и
-универсальный fallback для других окружений (GNOME/KDE/Sway/X11).
+Перехватывает только кнопочные HID-интерфейсы TL-X1 (EV_KEY и, если прошивка
+пульта отдаёт колесо прокрутки на кнопках, REL_WHEEL/REL_HWHEEL).
+Поддерживает Hyprland + Caelestia и универсальный fallback (GNOME/KDE/Sway/X11).
 Вывод идёт через виртуальные устройства uinput: ring-remote-keyboard и
-ring-remote-mouse (с HI_RES скроллом).
+ring-remote-mouse (кнопки мыши и колесо прокрутки для действий click:/scroll:).
 """
 from __future__ import annotations
 
@@ -84,12 +83,7 @@ REPEATABLE_KEYS = frozenset({
 REPEAT_DELAY = 0.42
 REPEAT_INTERVAL = 0.14
 REPEAT_KEY_INTERVAL = 0.08
-DOUBLE_TAP_DELAY = 0.30
-SWIPE_THRESHOLD = 70.0
-TAP_MAX_MOVE = 40.0
-TAP_MAX_DURATION = 0.40
-HOLD_MAX_MOVE = 60.0
-NO_BTN_TOUCH_TIMEOUT = 0.15
+LEARN_TIMEOUT = 10.0
 HI_RES_STEP = 120
 
 _DESKTOP_FIELD_CODES = frozenset({
@@ -154,7 +148,7 @@ def run_diagnostics() -> int:
         for name, handlers in found:
             print(f"     - {name}: {handlers}")
     else:
-        print(f"[ИНФО] Устройства {C.DEVICE_PREFIX} сейчас не подключены (нажмите кнопку на кольце)")
+        print(f"[ИНФО] Пульт {C.DEVICE_PREFIX} сейчас не подключён (нажмите любую кнопку на пульте)")
 
     print("\nВспомогательные утилиты:")
     for cmd in ("hyprctl", "qs", "wpctl", "pactl", "brightnessctl", "wtype", "ydotool", "xdotool", "notify-send", "xdg-open"):
@@ -165,17 +159,19 @@ def run_diagnostics() -> int:
 
 
 class RingDaemon:
+    SELF_VENDOR = 0x1209
+    SELF_PRODUCTS = frozenset({0x5252, 0x5253})
+
     def __init__(self):
-        self.cfg = C.load_config()
+        self.cfg, self.config_error = C.load_config_safe()
+        if self.config_error:
+            log(f"ВНИМАНИЕ: {self.config_error} — работаем со стандартным конфигом без перезаписи файла")
         self.cfg_mtime = self._config_mtime()
         self.force_reload = False
         self.running = True
+        self.last_error = self.config_error or ""
 
         self.mouse_buttons = _mouse_buttons()
-        self.abs_x_codes = (ecodes.ABS_X, ecodes.ABS_MT_POSITION_X)
-        self.abs_y_codes = (ecodes.ABS_Y, ecodes.ABS_MT_POSITION_Y)
-        self.abs_xy_codes = frozenset(self.abs_x_codes + self.abs_y_codes)
-
         self.uinput_kbd, self.uinput_mouse = self._make_uinputs()
         self.env = self._action_env()
         self.have_qs = shutil.which("qs") is not None
@@ -185,23 +181,17 @@ class RingDaemon:
         self.have_wtype = shutil.which("wtype") is not None
         self.have_ydotool = shutil.which("ydotool") is not None
         self.have_xdotool = shutil.which("xdotool") is not None
+        self.have_notify_send = shutil.which("notify-send") is not None
 
         self.devices = {}
         self.tracked = set()
         self.btn = {}
-
-        self.touch = None
-        self._pending_abs = {}
-        self.touch_hold_fired = False
-        self.touch_scrolled = False
-        self.scroll_hires_x = 0.0
-        self.scroll_hires_y = 0.0
-        self.scroll_detent_x = 0
-        self.scroll_detent_y = 0
+        self.wheel_detent_x: dict[int, int] = {}
+        self.wheel_detent_y: dict[int, int] = {}
         self._last_scroll_note = 0.0
-        self.pending_tap = None
 
         self.pending_releases = []
+        self._held_counts: dict[int, int] = {}
         self._seq = 0
 
         self.warp_saved = None
@@ -250,7 +240,7 @@ class RingDaemon:
         kbd = UInput(
             {ecodes.EV_KEY: kbd_keys},
             name="ring-remote-keyboard",
-            vendor=0x1209,
+            vendor=self.SELF_VENDOR,
             product=0x5252,
             version=0x0001,
             bustype=ecodes.BUS_USB,
@@ -260,8 +250,6 @@ class RingDaemon:
             {
                 ecodes.EV_KEY: sorted(self.mouse_buttons),
                 ecodes.EV_REL: [
-                    ecodes.REL_X,
-                    ecodes.REL_Y,
                     ecodes.REL_WHEEL,
                     ecodes.REL_HWHEEL,
                     ecodes.REL_WHEEL_HI_RES,
@@ -269,7 +257,7 @@ class RingDaemon:
                 ],
             },
             name="ring-remote-mouse",
-            vendor=0x1209,
+            vendor=self.SELF_VENDOR,
             product=0x5253,
             version=0x0001,
             bustype=ecodes.BUS_USB,
@@ -287,7 +275,9 @@ class RingDaemon:
     def _action_env(self, refresh: bool = False):
         env = os.environ.copy()
         env.setdefault("XDG_RUNTIME_DIR", str(C.RUNTIME_DIR))
-        if refresh or "HYPRLAND_INSTANCE_SIGNATURE" not in env:
+        hypr_sig = env.get("HYPRLAND_INSTANCE_SIGNATURE")
+        hypr_stale = not hypr_sig or not (C.RUNTIME_DIR / "hypr" / hypr_sig).exists()
+        if refresh or hypr_stale:
             try:
                 cands = sorted(
                     (C.RUNTIME_DIR / "hypr").glob("*"),
@@ -300,7 +290,9 @@ class RingDaemon:
                         break
             except OSError:
                 pass
-        if "WAYLAND_DISPLAY" not in env:
+        wl = env.get("WAYLAND_DISPLAY")
+        wl_stale = not wl or not (C.RUNTIME_DIR / wl).exists()
+        if refresh or wl_stale:
             try:
                 for p in sorted(C.RUNTIME_DIR.glob("wayland-*")):
                     try:
@@ -318,20 +310,31 @@ class RingDaemon:
         p = C.DEVICE_PREFIX
         return name == p or name.startswith((p + " ", p + "-", p + "_"))
 
+    def _is_self_device(self, dev) -> bool:
+        phys = getattr(dev, "phys", "") or ""
+        if phys.startswith("ring-remote/"):
+            return True
+        name = getattr(dev, "name", "") or ""
+        if name in ("ring-remote-keyboard", "ring-remote-mouse"):
+            return True
+        info = getattr(dev, "info", None)
+        if info is not None and info.vendor == self.SELF_VENDOR and info.product in self.SELF_PRODUCTS:
+            return True
+        return False
+
     def _ring_role(self, dev):
+        if self._is_self_device(dev):
+            return None
         if not self._matches_prefix(dev.name):
             return None
         caps = dev.capabilities(absinfo=False)
         keys = caps.get(ecodes.EV_KEY, [])
-        abs_codes = caps.get(ecodes.EV_ABS, [])
         rels = caps.get(ecodes.EV_REL, [])
-        if any(c in self.abs_xy_codes for c in abs_codes):
-            return "touch"
-        if any(c in rels for c in (ecodes.REL_WHEEL, ecodes.REL_HWHEEL, ecodes.REL_X, ecodes.REL_Y)):
-            return "mouse"
+        if any(c in rels for c in (ecodes.REL_WHEEL, ecodes.REL_HWHEEL, ecodes.REL_WHEEL_HI_RES, ecodes.REL_HWHEEL_HI_RES)):
+            return "wheel"
         if keys:
             return "keys"
-        return "other"
+        return None
 
     def _ring_event_paths(self):
         paths = []
@@ -391,31 +394,29 @@ class RingDaemon:
                 dev.close()
                 continue
             caps = dev.capabilities(absinfo=False)
-            keys = caps.get(ecodes.EV_KEY, [])
-            abs_codes = caps.get(ecodes.EV_ABS, [])
             rels = caps.get(ecodes.EV_REL, [])
-            if ecodes.BTN_TOUCH in keys:
-                touch_btn = ecodes.BTN_TOUCH
-            elif ecodes.BTN_LEFT in keys:
-                touch_btn = ecodes.BTN_LEFT
-            else:
-                touch_btn = None
-            has_mt = ecodes.ABS_MT_POSITION_X in abs_codes or ecodes.ABS_MT_POSITION_Y in abs_codes
+            has_hires_wheel = ecodes.REL_WHEEL_HI_RES in rels
+            has_hires_hwheel = ecodes.REL_HWHEEL_HI_RES in rels
             self.tracked.add(ident)
             self.devices[dev.fd] = {
                 "dev": dev,
                 "role": role,
                 "name": dev.name,
                 "ident": ident,
-                "touch_btn": touch_btn,
-                "has_mt": has_mt,
-                "has_rel": bool(rels),
+                "has_hires_wheel": has_hires_wheel,
+                "has_hires_hwheel": has_hires_hwheel,
             }
             log(
-                f"подключено: {dev.name} ({path}, role={role}, touch_btn={touch_btn}, "
-                f"has_mt={has_mt}, has_rel={bool(rels)})"
+                f"подключено: {dev.name} ({path}, role={role}, "
+                f"hires_v={has_hires_wheel}, hires_h={has_hires_hwheel})"
             )
             self.state_dirty = True
+
+    def _clear_device_state(self, fd):
+        for k in [k for k in self.btn if k[0] == fd]:
+            self.btn.pop(k, None)
+        self.wheel_detent_x.pop(fd, None)
+        self.wheel_detent_y.pop(fd, None)
 
     def drop_device(self, fd):
         info = self.devices.pop(fd, None)
@@ -428,11 +429,7 @@ class RingDaemon:
             except Exception:
                 pass
         self.tracked.discard(info["ident"])
-        self._pending_abs.pop(fd, None)
-        for k in [k for k in self.btn if k[0] == fd]:
-            self.btn.pop(k, None)
-        if self.touch and self.touch.get("fd") == fd:
-            self.touch = None
+        self._clear_device_state(fd)
         self.state_dirty = True
 
     # ---------------------------------------------------------------- events
@@ -442,44 +439,47 @@ class RingDaemon:
         self.state_dirty = True
 
     def handle_event(self, info, ev, now):
+        fd = info["dev"].fd
         if ev.type == ecodes.EV_SYN and ev.code == ecodes.SYN_DROPPED:
-            log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED)")
-            if self.touch and self.touch.get("fd") == info["dev"].fd:
-                self.touch = None
-            self._pending_abs.pop(info["dev"].fd, None)
+            log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED) — сброс состояния")
+            self._clear_device_state(fd)
             return
-        if info["role"] == "touch":
-            self.handle_touch(info, ev, now)
-        elif info["role"] == "mouse":
-            if ev.type == ecodes.EV_REL:
-                self.handle_rel(ev)
-            elif ev.type == ecodes.EV_KEY:
-                self.handle_button(info, ev.code, ev.value, now)
-        elif info["role"] == "keys" and ev.type == ecodes.EV_KEY:
+        if ev.type == ecodes.EV_KEY:
             self.handle_button(info, ev.code, ev.value, now)
+        elif info["role"] == "wheel" and ev.type == ecodes.EV_REL:
+            self.handle_rel(ev, info)
 
-    def handle_rel(self, ev):
-        touch_mode = self.current_mode().get("touch", "gestures")
+    def handle_rel(self, ev, info=None):
+        fd = info["dev"].fd if info and info.get("dev") is not None else -1
         inv = -1 if self.settings.get("scroll_invert") else 1
+        has_hires_v = bool(info and info.get("has_hires_wheel"))
+        has_hires_h = bool(info and info.get("has_hires_hwheel"))
         if ev.code == ecodes.REL_WHEEL and ev.value:
+            if has_hires_v:
+                return  # избегаем двойного учёта: HI_RES уже пришлёт точное смещение
             v = ev.value * inv
             self._emit_wheel(wy=v, hy=v * HI_RES_STEP)
         elif ev.code == ecodes.REL_HWHEEL and ev.value:
+            if has_hires_h:
+                return
             v = ev.value * inv
             self._emit_wheel(wx=v, hx=v * HI_RES_STEP)
         elif ev.code == ecodes.REL_WHEEL_HI_RES and ev.value:
-            self._emit_wheel(hy=ev.value * inv)
+            hy = ev.value * inv
+            acc = self.wheel_detent_y.get(fd, 0) + hy
+            wy = int(acc / HI_RES_STEP)
+            if wy:
+                acc -= wy * HI_RES_STEP
+            self.wheel_detent_y[fd] = acc
+            self._emit_wheel(wy=wy, hy=hy)
         elif ev.code == ecodes.REL_HWHEEL_HI_RES and ev.value:
-            self._emit_wheel(hx=ev.value * inv)
-        elif ev.code in (ecodes.REL_X, ecodes.REL_Y):
-            if touch_mode == "scroll":
-                if ev.code == ecodes.REL_Y:
-                    self._scroll_accum(dy=-ev.value)
-                else:
-                    self._scroll_accum(dx=-ev.value)
-            elif touch_mode != "off":
-                self.uinput_mouse.write(ecodes.EV_REL, ev.code, ev.value)
-                self.uinput_mouse.syn()
+            hx = ev.value * inv
+            acc = self.wheel_detent_x.get(fd, 0) + hx
+            wx = int(acc / HI_RES_STEP)
+            if wx:
+                acc -= wx * HI_RES_STEP
+            self.wheel_detent_x[fd] = acc
+            self._emit_wheel(wx=wx, hx=hx)
 
     def handle_button(self, info, code, val, now):
         if val == 2:
@@ -533,97 +533,6 @@ class RingDaemon:
             return True
         return head == "key" and rest.strip().upper() in REPEATABLE_KEYS
 
-    # ---------------------------------------------------------------- touch
-    def handle_touch(self, info, ev, now):
-        fd = info["dev"].fd
-        touch_btn = info.get("touch_btn")
-        has_mt = info.get("has_mt", False)
-        if ev.type == ecodes.EV_ABS:
-            if ev.code == ecodes.ABS_MT_TRACKING_ID:
-                if ev.value >= 0:
-                    if not self.touch:
-                        self.touch_start(fd, now, has_btn=True)
-                else:
-                    if self.touch:
-                        self.touch_end(now)
-            elif ev.code in self.abs_x_codes:
-                if has_mt and ev.code == ecodes.ABS_X:
-                    return
-                self._on_abs_axis(fd, now, touch_btn, "x", ev.value)
-            elif ev.code in self.abs_y_codes:
-                if has_mt and ev.code == ecodes.ABS_Y:
-                    return
-                self._on_abs_axis(fd, now, touch_btn, "y", ev.value)
-        elif touch_btn is not None and ev.type == ecodes.EV_KEY and ev.code == touch_btn:
-            if ev.value == 1:
-                if not self.touch:
-                    self.touch_start(fd, now, has_btn=True)
-            elif ev.value == 0:
-                if self.touch:
-                    self.touch_end(now)
-        elif ev.type == ecodes.EV_REL:
-            self.handle_rel(ev)
-        elif ev.type == ecodes.EV_SYN and ev.code == ecodes.SYN_REPORT:
-            if not self.touch:
-                self._pending_abs.pop(fd, None)
-        elif ev.type == ecodes.EV_KEY:
-            self.handle_button(info, ev.code, ev.value, now)
-
-    def _on_abs_axis(self, fd, now, touch_btn, axis, value):
-        if self.touch:
-            self.touch["last_ev"] = now
-            self.touch_move(fd, x=value if axis == "x" else None, y=value if axis == "y" else None)
-        elif touch_btn is None:
-            if value == 0:
-                return
-            self.touch_start(fd, now, has_btn=False)
-            self.touch_move(fd, x=value if axis == "x" else None, y=value if axis == "y" else None)
-        else:
-            self._pending_abs.setdefault(fd, {})[axis] = value
-
-    def touch_start(self, fd, now, has_btn: bool = True):
-        pending = self._pending_abs.pop(fd, {})
-        x0 = pending.get("x")
-        y0 = pending.get("y")
-        self.touch = {
-            "fd": fd,
-            "t0": now,
-            "last_ev": now,
-            "has_btn": has_btn,
-            "first": {"x": x0, "y": y0},
-            "last": {"x": x0, "y": y0},
-            "path": 0.0,
-        }
-        self.touch_hold_fired = False
-        self.touch_scrolled = False
-        self.scroll_hires_x = 0.0
-        self.scroll_hires_y = 0.0
-        self.scroll_detent_x = 0
-        self.scroll_detent_y = 0
-
-    def touch_move(self, fd, x=None, y=None):
-        t = self.touch
-        if not t or t["fd"] != fd:
-            return
-        touch_mode = self.current_mode().get("touch", "gestures")
-        for axis, v in (("x", x), ("y", y)):
-            if v is None:
-                continue
-            prev = t["last"][axis]
-            if prev is not None and v == 0 and prev > 0:
-                continue
-            if t["first"][axis] is None:
-                t["first"][axis] = v
-            if prev is not None:
-                delta = v - prev
-                t["path"] += abs(delta)
-                if touch_mode == "scroll" and not self.touch_hold_fired:
-                    if axis == "x":
-                        self._scroll_accum(dx=delta)
-                    else:
-                        self._scroll_accum(dy=delta)
-            t["last"][axis] = v
-
     def _emit_wheel(self, wx=0, wy=0, hx=0, hy=0):
         if not (wx or wy or hx or hy):
             return
@@ -632,12 +541,12 @@ class RingDaemon:
             self.uinput_mouse.write(ecodes.EV_REL, ecodes.REL_WHEEL_HI_RES, int(hy))
         if wy:
             self.uinput_mouse.write(ecodes.EV_REL, ecodes.REL_WHEEL, int(wy))
-            log(f"колесо: WHEEL {int(wy)}")
+            log(f"скролл: WHEEL {int(wy)}")
         if hx:
             self.uinput_mouse.write(ecodes.EV_REL, ecodes.REL_HWHEEL_HI_RES, int(hx))
         if wx:
             self.uinput_mouse.write(ecodes.EV_REL, ecodes.REL_HWHEEL, int(wx))
-            log(f"колесо: HWHEEL {int(wx)}")
+            log(f"скролл: HWHEEL {int(wx)}")
         self.uinput_mouse.syn()
 
         now = time.monotonic()
@@ -650,124 +559,46 @@ class RingDaemon:
                 parts.append(f"h={wx or hx}")
             self.note_event("скролл " + " ".join(parts))
 
-    def _scroll_accum(self, dx=0, dy=0):
-        sens = float(self.settings.get("scroll_sensitivity", 0.04))
-        if self.settings.get("scroll_invert"):
-            sens = -sens
-        self.scroll_hires_y += -dy * sens * HI_RES_STEP
-        self.scroll_hires_x += dx * sens * HI_RES_STEP
-
-        hy = int(self.scroll_hires_y)
-        wy = 0
-        if hy:
-            self.scroll_hires_y -= hy
-            self.scroll_detent_y += hy
-            wy = int(self.scroll_detent_y / HI_RES_STEP)
-            if wy:
-                self.scroll_detent_y -= wy * HI_RES_STEP
-
-        hx = int(self.scroll_hires_x)
-        wx = 0
-        if hx:
-            self.scroll_hires_x -= hx
-            self.scroll_detent_x += hx
-            wx = int(self.scroll_detent_x / HI_RES_STEP)
-            if wx:
-                self.scroll_detent_x -= wx * HI_RES_STEP
-
-        if hy or wy or hx or wx:
-            if self.touch is not None:
-                self.touch_scrolled = True
-            self._emit_wheel(wx=wx, wy=wy, hx=hx, hy=hy)
-
-    def touch_end(self, now):
-        t = self.touch
-        self.touch = None
-        if not t or self.touch_hold_fired:
-            return
-        dur = now - t["t0"]
-        dx = float(t["last"]["x"] - t["first"]["x"]) if None not in (t["first"]["x"], t["last"]["x"]) else 0.0
-        dy = float(t["last"]["y"] - t["first"]["y"]) if None not in (t["first"]["y"], t["last"]["y"]) else 0.0
-        moved = max(abs(dx), abs(dy))
-        mode = self.current_mode()
-        touch_mode = mode.get("touch", "gestures")
-        gestures = mode.get("gestures", {})
-        log(
-            f"поверхность: {dur:.2f}с first={t['first']} last={t['last']} "
-            f"dx={dx:.1f} dy={dy:.1f} moved={moved:.1f} path={t['path']:.1f} реж={touch_mode}"
-        )
-
-        if touch_mode == "off":
-            return
-        has_coords = t["first"]["x"] is not None or t["first"]["y"] is not None
-        if touch_mode == "scroll":
-            if has_coords and not self.touch_scrolled:
-                self.note_event(f"скролл dx={dx:.0f} dy={dy:.0f}")
-            if has_coords and dur < TAP_MAX_DURATION and t["path"] < TAP_MAX_MOVE:
-                self._tap_detected(now, gestures)
-            return
-        if moved >= SWIPE_THRESHOLD:
-            self.pending_tap = None
-            inv_x = -1.0 if self.settings.get("touch_invert_x", True) else 1.0
-            inv_y = -1.0 if self.settings.get("touch_invert_y", True) else 1.0
-            sdx = dx * inv_x
-            sdy = dy * inv_y
-            if abs(sdx) >= abs(sdy):
-                g = "swipe_right" if sdx > 0 else "swipe_left"
-            else:
-                g = "swipe_down" if sdy > 0 else "swipe_up"
-            self._perform_gesture(g)
-        elif has_coords and dur < TAP_MAX_DURATION and t["path"] < TAP_MAX_MOVE:
-            self._tap_detected(now, gestures)
-
-    def _tap_detected(self, now, gestures):
-        if self.pending_tap is not None:
-            self.pending_tap = None
-            self._perform_gesture("double_tap")
-            return
-        self.pending_tap = (now + DOUBLE_TAP_DELAY, gestures.get("tap", "none"))
-
-    def _perform_gesture(self, gesture: str):
-        action = self.current_mode().get("gestures", {}).get(gesture, "none")
-        log(f"жест: {gesture}" + (f" -> {action}" if action and action != "none" else ""))
-        self.note_event(f"жест {gesture}")
-        if action and action != "none":
-            self.perform(action)
-
     # -------------------------------------------------------------- commands
     def process_commands(self, now):
-        if not C.CMD_PATH.exists():
-            return
-        try:
-            raw = C.CMD_PATH.read_text(encoding="utf-8")
-            C.CMD_PATH.unlink(missing_ok=True)
-            data = json.loads(raw)
-        except Exception:
-            return
-        cmd = data.get("cmd")
-        if cmd == "set_mode":
-            self.mode_set_by_id(str(data.get("mode_id", "")))
-        elif cmd == "next_mode":
-            self.mode_step(1)
-        elif cmd == "prev_mode":
-            self.mode_step(-1)
-        elif cmd == "reload":
-            self.force_reload = True
-        elif cmd == "learn_once":
-            self.learn_until = now + 10.0
-            self.note_event("нажми кнопку на пульте...")
-            self.write_state(force=True)
-        elif cmd == "learn_cancel":
-            self.learn_until = 0.0
-            self.state_dirty = True
-        elif cmd == "run_action":
-            self.perform(str(data.get("action", "none")))
+        for data in C.pop_cmds():
+            cmd = data.get("cmd")
+            if cmd == "set_mode":
+                self.mode_set_by_id(str(data.get("mode_id", "")))
+            elif cmd == "next_mode":
+                self.mode_step(1)
+            elif cmd == "prev_mode":
+                self.mode_step(-1)
+            elif cmd == "reload":
+                self.force_reload = True
+            elif cmd == "learn_once":
+                self.learn_until = now + LEARN_TIMEOUT
+                self.note_event("нажмите кнопку на пульте TL-X1...")
+                self.write_state(force=True)
+            elif cmd == "learn_cancel":
+                self.learn_until = 0.0
+                self.state_dirty = True
+            elif cmd == "run_action":
+                act = str(data.get("action", "none")).strip()
+                if act and act != "none":
+                    self.perform(act)
+                else:
+                    log("run_action: пустая команда")
 
     # --------------------------------------------------------------- timers
-    def _flush_releases(self, codes_list=None):
+    def _flush_releases(self, codes_list=None, force_all: bool = False):
         used_kbd = False
         used_mouse = False
-        for c in (codes_list or ()):
+        items = list(self._held_counts.keys()) if force_all else list(codes_list or ())
+        for c in items:
+            if force_all:
+                self._held_counts.pop(c, None)
+            else:
+                cnt = self._held_counts.get(c, 0) - 1
+                if cnt > 0:
+                    self._held_counts[c] = cnt
+                    continue
+                self._held_counts.pop(c, None)
             ui = self._uinput_for_code(c)
             ui.write(ecodes.EV_KEY, c, 0)
             if ui is self.uinput_mouse:
@@ -780,14 +611,13 @@ class RingDaemon:
             self.uinput_mouse.syn()
 
     def process_timers(self, now):
-        hold_s = max(0.2, self.settings.get("hold_ms", 700) / 1000.0)
+        hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
 
-        if (
-            self.touch
-            and not self.touch.get("has_btn", True)
-            and now - self.touch.get("last_ev", now) >= NO_BTN_TOUCH_TIMEOUT
-        ):
-            self.touch_end(now)
+        if self.learn_until and now >= self.learn_until:
+            self.learn_until = 0.0
+            self.note_event("время ожидания определения кнопки истекло")
+            self.state_dirty = True
+            log("время ожидания определения кнопки истекло")
 
         mode_btn = self.settings.get("mode_button")
         for key, st in list(self.btn.items()):
@@ -799,23 +629,6 @@ class RingDaemon:
             elif st["repeat_at"] is not None and now >= st["repeat_at"]:
                 self.perform(st["action"])
                 st["repeat_at"] = now + st.get("repeat_interval", REPEAT_INTERVAL)
-
-        if (
-            self.touch
-            and not self.touch_hold_fired
-            and not self.touch_scrolled
-            and self.current_mode().get("touch", "gestures") != "off"
-        ):
-            action = self.current_mode().get("gestures", {}).get("hold", "none")
-            if action and action != "none" and now - self.touch["t0"] >= hold_s and self.touch["path"] < HOLD_MAX_MOVE:
-                self.touch_hold_fired = True
-                self.perform(action)
-
-        if self.pending_tap is not None and now >= self.pending_tap[0]:
-            action = self.pending_tap[1]
-            self.pending_tap = None
-            if action and action != "none":
-                self.perform(action)
 
         while self.pending_releases and self.pending_releases[0][0] <= now:
             _, _, codes = heapq.heappop(self.pending_releases)
@@ -975,9 +788,8 @@ class RingDaemon:
                     return r.returncode == 0
                 except Exception:
                     return False
-            else:
-                self._spawn(["hyprctl", "dispatch", *legacy])
-                return True
+            self._spawn(["hyprctl", "dispatch", *legacy])
+            return True
         return False
 
     def _qs_call(self, target: str, fn: str, args=()):
@@ -1003,6 +815,7 @@ class RingDaemon:
         used_kbd = False
         used_mouse = False
         for c in codes:
+            self._held_counts[c] = self._held_counts.get(c, 0) + 1
             ui = self._uinput_for_code(c)
             ui.write(ecodes.EV_KEY, c, 1)
             if ui is self.uinput_mouse:
@@ -1021,12 +834,13 @@ class RingDaemon:
 
     def _ui_scroll(self, direction: str, amount: int):
         n = max(1, int(amount))
+        inv = -1 if self.settings.get("scroll_invert") else 1
         if direction in ("up", "down"):
-            sign = 1 if direction == "up" else -1
+            sign = (1 if direction == "up" else -1) * inv
             log(f"скролл: {direction} x{n}")
             self._emit_wheel(wy=sign * n, hy=sign * n * HI_RES_STEP)
         elif direction in ("left", "right"):
-            sign = 1 if direction == "right" else -1
+            sign = (1 if direction == "right" else -1) * inv
             log(f"скролл: {direction} x{n}")
             self._emit_wheel(wx=sign * n, hx=sign * n * HI_RES_STEP)
 
@@ -1117,13 +931,21 @@ class RingDaemon:
         head, _, rest = a.partition(":")
         try:
             if head == "exec":
-                self._spawn_shell(rest)
+                if not rest.strip():
+                    log("exec: пустая команда")
+                else:
+                    self._spawn_shell(rest)
             elif head == "app":
-                self._launch_app(rest)
+                if not rest.strip():
+                    log("app: пустое имя приложения")
+                else:
+                    self._launch_app(rest)
             elif head == "url":
                 url = rest.strip()
                 if url:
                     self._spawn(["xdg-open", url if "://" in url else "https://" + url])
+                else:
+                    log("url: пустой адрес")
             elif head == "volume_up":
                 if self.have_wpctl:
                     self._spawn(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"])
@@ -1165,7 +987,14 @@ class RingDaemon:
                     }[head]
                     self._ui_key_press([key_code(fb)], hold=0.05)
             elif head == "key":
-                self._ui_key_press([key_code(p) for p in rest.split("+")], hold=0.045)
+                parts = [p.strip() for p in rest.split("+") if p.strip()]
+                resolved = [key_code(p) for p in parts]
+                unknown = [p for p, c in zip(parts, resolved) if c is None]
+                if unknown:
+                    log(f"key: неизвестные клавиши {unknown}")
+                valid = [c for c in resolved if c is not None]
+                if valid:
+                    self._ui_key_press(valid, hold=0.045)
             elif head == "text":
                 if self.have_wtype:
                     self._spawn(["wtype", rest])
@@ -1184,11 +1013,14 @@ class RingDaemon:
                 self._ui_key_press([btn], hold=0.04)
             elif head == "scroll":
                 direction, _, amount = rest.partition(":")
-                try:
-                    n = int(amount) if amount else 3
-                except ValueError:
-                    n = 3
-                self._ui_scroll(direction, max(1, n))
+                if direction not in ("up", "down", "left", "right"):
+                    log(f"scroll: неверное направление {direction!r}")
+                else:
+                    try:
+                        n = int(amount) if amount else 3
+                    except ValueError:
+                        n = 3
+                    self._ui_scroll(direction, max(1, min(50, n)))
             elif head == "workspace":
                 if rest == "next":
                     if not self._hypr('hl.dsp.focus({ workspace = "+1" })', ["workspace", "+1"]):
@@ -1242,12 +1074,12 @@ class RingDaemon:
         self.mode_index = idx % len(self.modes)
         m = self.current_mode()
         msg = (m.get("name") or "").strip()
-        icon = m.get("icon") or "input-mouse-symbolic"
+        icon = m.get("icon") or "audio-headphones-symbolic"
         log(f"режим: {msg}")
         if notify and self.settings.get("notify", True):
             if self.have_qs:
                 self._spawn(["qs", "-c", "caelestia", "ipc", "call", "toaster", "info", C.APP_NAME, msg, icon])
-            elif shutil.which("notify-send"):
+            elif self.have_notify_send:
                 self._spawn(["notify-send", "-a", C.APP_NAME, "-i", icon, C.APP_NAME, msg])
         self.state_dirty = True
         self.write_state(force=True)
@@ -1268,8 +1100,7 @@ class RingDaemon:
             "devices": sorted(i["name"] for i in self.devices.values()),
             "mode_id": m.get("id"),
             "mode_name": m.get("name"),
-            "mode_icon": m.get("icon", "input-mouse-symbolic"),
-            "mode_emoji": "",
+            "mode_icon": m.get("icon", "audio-headphones-symbolic"),
             "mode_index": self.mode_index,
             "modes_count": len(self.modes),
             "last_event": self.last_event,
@@ -1277,6 +1108,7 @@ class RingDaemon:
             "learning": self.learn_until > now,
             "learned_key": self.learned_key,
             "learned_seq": self.learned_seq,
+            "error": self.last_error,
         }
         try:
             C._write_atomic(C.STATE_PATH, json.dumps(state, ensure_ascii=False), mode=0o600)
@@ -1292,8 +1124,11 @@ class RingDaemon:
         try:
             new_cfg = C.load_config()
         except Exception as e:
-            log(f"ошибка чтения конфига: {e}")
+            self.last_error = f"Ошибка чтения конфига: {e}"
+            self.state_dirty = True
+            log(self.last_error)
             return
+        self.last_error = ""
         cur_id = self.current_mode().get("id")
         self.cfg = new_cfg
         self.mode_index = self._mode_index_by_id(cur_id)
@@ -1319,7 +1154,11 @@ class RingDaemon:
                 except OSError:
                     r = []
                     for fd in fds:
-                        self.drop_device(fd)
+                        if fd in self.devices:
+                            try:
+                                os.fstat(fd)
+                            except OSError:
+                                self.drop_device(fd)
                 for fd in r:
                     info = self.devices.get(fd)
                     if not info:
@@ -1327,6 +1166,8 @@ class RingDaemon:
                     try:
                         for ev in info["dev"].read():
                             self.handle_event(info, ev, time.monotonic())
+                    except BlockingIOError:
+                        continue
                     except OSError:
                         self.drop_device(fd)
             else:
@@ -1336,15 +1177,14 @@ class RingDaemon:
 
     def shutdown(self):
         log("остановка")
-        # Гарантированно отпускаем все зажатые виртуальные клавиши
-        while self.pending_releases:
-            _, _, codes = heapq.heappop(self.pending_releases)
-            try:
-                self._flush_releases(codes)
-            except Exception:
-                pass
+        self.pending_releases.clear()
+        try:
+            self._flush_releases(force_all=True)
+        except Exception:
+            pass
         if self.warp_saved is not None:
             self._warp_cursor(*self.warp_saved)
+            self.warp_saved = None
         for fd in list(self.devices.keys()):
             self.drop_device(fd)
         for ui in (self.uinput_kbd, self.uinput_mouse):
@@ -1360,7 +1200,7 @@ class RingDaemon:
 
 def main():
     if "--version" in sys.argv:
-        print(f"ringd {C.VERSION} (TL-X1 Ring Remote)")
+        print(f"ringd {C.VERSION} (TL-X1 7-Button Remote)")
         return 0
     if "--check" in sys.argv:
         return run_diagnostics()

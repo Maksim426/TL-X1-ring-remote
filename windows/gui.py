@@ -1,8 +1,7 @@
-"""gui.py — монохромный графический интерфейс управления TL-X1 для Windows."""
+"""gui.py — монохромный графический интерфейс управления 7-кнопочным пультом TL-X1 для Windows."""
 from __future__ import annotations
 
 import os
-import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -38,15 +37,17 @@ class RingWindowsApp:
     ACCENT = "#FFFFFF"
 
     def __init__(self, start_minimized: bool = False):
-        self.cfg = C.load_config()
+        self.cfg, self._config_error = C.load_config_safe()
+        self._backed_up_corrupt = False
+        self._last_active_mode_id = ""
+        self._learning = False
         self.sel_mode_idx = 0
         self.sel_slot = "up"
-        self.status_text = "Готово"
         self.tray_icon = None
         self.root = tk.Tk()
         self.root.title(f"{C.APP_NAME} — Windows v{C.VERSION}")
-        self.root.geometry("980x680")
-        self.root.minsize(780, 520)
+        self.root.geometry("940x640")
+        self.root.minsize(760, 500)
         self.root.configure(bg=self.BG)
 
         self._setup_styles()
@@ -61,6 +62,8 @@ class RingWindowsApp:
             self._start_tray()
         if start_minimized and HAVE_TRAY:
             self.root.withdraw()
+        if self._config_error:
+            self.status_lbl.configure(text=f"Внимание: {self._config_error} (сделаем .bak при сохранении)")
 
     def _setup_styles(self):
         st = ttk.Style(self.root)
@@ -79,7 +82,6 @@ class RingWindowsApp:
         st.configure("TCombobox", fieldbackground=self.SURFACE_ALT, background=self.SURFACE_ALT, foreground=self.TEXT)
 
     def _build_ui(self):
-        # Top bar
         top = tk.Frame(self.root, bg=self.SURFACE, height=54, highlightthickness=1, highlightbackground=self.BORDER)
         top.pack(fill="x")
         top.pack_propagate(False)
@@ -93,11 +95,9 @@ class RingWindowsApp:
         ttk.Button(btn_bar, text="Экспорт .toml", command=self._export_toml).pack(side="left", padx=4)
         ttk.Button(btn_bar, text="Сохранить", style="Primary.TButton", command=self._save_all).pack(side="left", padx=4)
 
-        # Body
         body = tk.Frame(self.root, bg=self.BG)
         body.pack(fill="both", expand=True)
 
-        # Sidebar
         side = tk.Frame(body, bg="#15171A", width=220, highlightthickness=1, highlightbackground=self.BORDER)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
@@ -118,22 +118,17 @@ class RingWindowsApp:
         ttk.Button(row2, text="Копия", command=self._dup_mode).pack(side="left", expand=True, fill="x", padx=(0, 2))
         ttk.Button(row2, text="Удалить", command=self._del_mode).pack(side="left", expand=True, fill="x", padx=(2, 0))
 
-        # Main notebook
         self.nb = ttk.Notebook(body)
         self.nb.pack(side="left", fill="both", expand=True, padx=14, pady=14)
 
         self.tab_remote = tk.Frame(self.nb, bg=self.BG)
-        self.tab_gestures = tk.Frame(self.nb, bg=self.BG)
         self.tab_settings = tk.Frame(self.nb, bg=self.BG)
-        self.nb.add(self.tab_remote, text="Кнопки пульта")
-        self.nb.add(self.tab_gestures, text="Жесты и свайпы")
+        self.nb.add(self.tab_remote, text="7 кнопок пульта")
         self.nb.add(self.tab_settings, text="Настройки и профили")
 
         self._build_remote_tab()
-        self._build_gestures_tab()
         self._build_settings_tab()
 
-        # Bottom status
         self.status_lbl = tk.Label(
             self.root, text="Инициализация...", bg=self.SURFACE, fg=self.MUTED,
             anchor="w", padx=14, pady=6, font=("Segoe UI", 9),
@@ -146,26 +141,19 @@ class RingWindowsApp:
 
         tk.Label(hdr, text="Название:", bg=self.SURFACE, fg=self.MUTED).pack(side="left")
         self.mode_name_var = tk.StringVar()
-        name_ent = tk.Entry(hdr, textvariable=self.mode_name_var, bg=self.SURFACE_ALT, fg=self.TEXT, insertbackground=self.TEXT, relief="flat", width=24)
+        name_ent = tk.Entry(hdr, textvariable=self.mode_name_var, bg=self.SURFACE_ALT, fg=self.TEXT, insertbackground=self.TEXT, relief="flat", width=26)
         name_ent.pack(side="left", padx=(6, 16), ipady=4)
         name_ent.bind("<KeyRelease>", self._on_mode_name_edit)
 
-        tk.Label(hdr, text="Сенсор:", bg=self.SURFACE, fg=self.MUTED).pack(side="left")
-        self.touch_var = tk.StringVar()
-        touch_cb = ttk.Combobox(hdr, textvariable=self.touch_var, values=[t[0] for t in C.TOUCH_MODES], state="readonly", width=12)
-        touch_cb.pack(side="left", padx=6)
-        touch_cb.bind("<<ComboboxSelected>>", self._on_touch_change)
-
         ttk.Button(hdr, text="Включить режим", style="Primary.TButton", command=self._activate_current_mode).pack(side="right")
 
-        # Interactive 7-button TL-X1 pad
         pad_card = tk.Frame(self.tab_remote, bg=self.SURFACE, padx=20, pady=20, highlightthickness=1, highlightbackground=self.BORDER)
         pad_card.pack(fill="x", pady=(0, 12))
 
         grid = tk.Frame(pad_card, bg=self.SURFACE)
         grid.pack()
         self.pad_buttons: dict[str, tk.Button] = {}
-        for slot, glyph, label, (r, c), _ in C.PHYSICAL_SLOTS:
+        for slot, glyph, _label, (r, c), _ in C.PHYSICAL_SLOTS:
             btn = tk.Button(
                 grid, text=f"{glyph}\n—", width=11, height=3,
                 bg=self.SURFACE_ALT, fg=self.TEXT, activebackground="#3B414B", activeforeground=self.TEXT,
@@ -175,7 +163,6 @@ class RingWindowsApp:
             btn.grid(row=r, column=c, padx=8, pady=6)
             self.pad_buttons[slot] = btn
 
-        # Action editor for selected button
         ed = tk.Frame(self.tab_remote, bg=self.SURFACE, padx=16, pady=14, highlightthickness=1, highlightbackground=self.BORDER)
         ed.pack(fill="x")
 
@@ -190,6 +177,7 @@ class RingWindowsApp:
         form.pack(fill="x")
         self.preset_ids = [p[0] for p in C.ACTION_PRESETS]
         self.preset_labels = [p[1] for p in C.ACTION_PRESETS]
+        self.preset_kinds = {p[0]: p[2] for p in C.ACTION_PRESETS}
         self.btn_preset_var = tk.StringVar()
         self.btn_preset_cb = ttk.Combobox(form, textvariable=self.btn_preset_var, values=self.preset_labels, state="readonly", width=32)
         self.btn_preset_cb.pack(side="left", padx=(0, 8))
@@ -202,21 +190,6 @@ class RingWindowsApp:
 
         ttk.Button(form, text="Тест", command=self._test_selected_action).pack(side="right")
 
-    def _build_gestures_tab(self):
-        wrap = tk.Frame(self.tab_gestures, bg=self.SURFACE, padx=16, pady=14, highlightthickness=1, highlightbackground=self.BORDER)
-        wrap.pack(fill="both", expand=True, pady=8)
-        tk.Label(wrap, text="Жесты сенсорной поверхности TL-X1", bg=self.SURFACE, fg=self.TEXT, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 10))
-        self.gesture_vars: dict[str, tk.StringVar] = {}
-        for gkey, glabel in C.GESTURES:
-            row = tk.Frame(wrap, bg=self.SURFACE)
-            row.pack(fill="x", pady=4)
-            tk.Label(row, text=f"{glabel} ({gkey})", width=30, anchor="w", bg=self.SURFACE, fg=self.MUTED).pack(side="left")
-            var = tk.StringVar()
-            ent = tk.Entry(row, textvariable=var, bg=self.SURFACE_ALT, fg=self.TEXT, insertbackground=self.TEXT, relief="flat")
-            ent.pack(side="left", fill="x", expand=True, ipady=4, padx=6)
-            ent.bind("<KeyRelease>", lambda _e, k=gkey, v=var: self._on_gesture_edit(k, v.get()))
-            self.gesture_vars[gkey] = var
-
     def _build_settings_tab(self):
         s_card = tk.Frame(self.tab_settings, bg=self.SURFACE, padx=16, pady=14, highlightthickness=1, highlightbackground=self.BORDER)
         s_card.pack(fill="x", pady=(8, 12))
@@ -224,19 +197,16 @@ class RingWindowsApp:
 
         self.var_intercept = tk.BooleanVar(value=bool(s.get("intercept_enabled", True)))
         self.var_autostart = tk.BooleanVar(value=bool(s.get("autostart", False)))
+        self.var_notify = tk.BooleanVar(value=bool(s.get("notify", True)))
         self.var_scroll_inv = tk.BooleanVar(value=bool(s.get("scroll_invert", False)))
-        self.var_tx_inv = tk.BooleanVar(value=bool(s.get("touch_invert_x", True)))
-        self.var_ty_inv = tk.BooleanVar(value=bool(s.get("touch_invert_y", True)))
         self.var_hold_ms = tk.StringVar(value=str(s.get("hold_ms", 700)))
-        self.var_sens = tk.StringVar(value=str(s.get("scroll_sensitivity", 0.04)))
         self.var_mode_btn = tk.StringVar(value=str(s.get("mode_button", "KEY_NEXTSONG")))
 
         for text, var in (
             ("Перехватывать кнопки пульта TL-X1 в фоне", self.var_intercept),
             ("Запускать вместе с Windows (автозапуск в трее)", self.var_autostart),
-            ("Инвертировать скролл", self.var_scroll_inv),
-            ("Инверсия оси X (свайпы влево/вправо)", self.var_tx_inv),
-            ("Инверсия оси Y (свайпы вверх/вниз)", self.var_ty_inv),
+            ("Показывать уведомления о смене режима", self.var_notify),
+            ("Инвертировать прокрутку (для кнопок со скроллом)", self.var_scroll_inv),
         ):
             ttk.Checkbutton(s_card, text=text, variable=var, command=self._apply_settings).pack(anchor="w", pady=3)
 
@@ -247,8 +217,6 @@ class RingWindowsApp:
         mb_ent.pack(side="left", padx=(6, 16), ipady=3)
         tk.Label(num_row, text="Удержание (мс):", bg=self.SURFACE, fg=self.MUTED).pack(side="left")
         tk.Entry(num_row, textvariable=self.var_hold_ms, bg=self.SURFACE_ALT, fg=self.TEXT, insertbackground=self.TEXT, relief="flat", width=8).pack(side="left", padx=(6, 16), ipady=3)
-        tk.Label(num_row, text="Чувствительность:", bg=self.SURFACE, fg=self.MUTED).pack(side="left")
-        tk.Entry(num_row, textvariable=self.var_sens, bg=self.SURFACE_ALT, fg=self.TEXT, insertbackground=self.TEXT, relief="flat", width=8).pack(side="left", padx=6, ipady=3)
         ttk.Button(num_row, text="Применить", command=self._apply_settings).pack(side="right")
 
         p_card = tk.Frame(self.tab_settings, bg=self.SURFACE, padx=16, pady=14, highlightthickness=1, highlightbackground=self.BORDER)
@@ -283,7 +251,6 @@ class RingWindowsApp:
     def _load_mode_page(self):
         m = self._current_mode()
         self.mode_name_var.set(m.get("name", ""))
-        self.touch_var.set(m.get("touch", "gestures"))
         for slot, glyph, _label, _pos, _key in C.PHYSICAL_SLOTS:
             ev_key = self.cfg["keymap"][slot]
             summ = C.action_summary(m["buttons"].get(ev_key, "none"))
@@ -294,10 +261,19 @@ class RingWindowsApp:
                 fg="#111214" if is_sel else self.TEXT,
             )
         self._select_slot(self.sel_slot)
-        for gk, var in self.gesture_vars.items():
-            var.set(m["gestures"].get(gk, "none"))
+
+    def _update_param_state(self, preset: str):
+        kind = self.preset_kinds.get(preset)
+        if kind is None:
+            self.btn_param_ent.configure(state="disabled")
+        else:
+            self.btn_param_ent.configure(state="normal")
 
     def _select_slot(self, slot: str):
+        if self._learning:
+            self.service.cancel_learn()
+            self._learning = False
+            self.learn_btn.configure(text="Определить кнопку с пульта")
         self.sel_slot = slot
         m = self._current_mode()
         ev_key = self.cfg["keymap"][slot]
@@ -308,8 +284,10 @@ class RingWindowsApp:
         if preset in self.preset_ids:
             self.btn_preset_cb.current(self.preset_ids.index(preset))
         else:
+            preset = "none"
             self.btn_preset_cb.current(0)
         self.btn_param_var.set("" if param is None else str(param))
+        self._update_param_state(preset)
         for s, btn in self.pad_buttons.items():
             sel = s == slot
             btn.configure(bg="#F2F4F7" if sel else self.SURFACE_ALT, fg="#111214" if sel else self.TEXT)
@@ -319,6 +297,7 @@ class RingWindowsApp:
         if idx < 0:
             return
         preset = self.preset_ids[idx]
+        self._update_param_state(preset)
         param = self.btn_param_var.get()
         ev_key = self.cfg["keymap"][self.sel_slot]
         raw = C.build_action(preset, param)
@@ -326,10 +305,6 @@ class RingWindowsApp:
         m["buttons"][ev_key] = raw
         glyph = next((g for s, g, _, _, _ in C.PHYSICAL_SLOTS if s == self.sel_slot), "")
         self.pad_buttons[self.sel_slot].configure(text=f"{glyph}\n{C.action_summary(raw)}")
-        self.service.update_config(self.cfg)
-
-    def _on_gesture_edit(self, gkey: str, val: str):
-        self._current_mode()["gestures"][gkey] = val.strip() or "none"
         self.service.update_config(self.cfg)
 
     def _on_mode_select(self, _evt=None):
@@ -343,10 +318,6 @@ class RingWindowsApp:
         self._refresh_modes_list()
         self.service.update_config(self.cfg)
 
-    def _on_touch_change(self, _evt=None):
-        self._current_mode()["touch"] = self.touch_var.get()
-        self.service.update_config(self.cfg)
-
     def _activate_current_mode(self):
         mid = self._current_mode()["id"]
         self.service.set_mode_by_id(mid)
@@ -355,20 +326,31 @@ class RingWindowsApp:
     def _test_selected_action(self):
         ev_key = self.cfg["keymap"][self.sel_slot]
         raw = self._current_mode()["buttons"].get(ev_key, "none")
+        if not raw or raw == "none":
+            self.status_lbl.configure(text="Действие не выбрано")
+            return
         self.service.perform(raw)
 
     def _start_learn(self):
-        self.learn_btn.configure(text="Нажмите кнопку на кольце...")
+        if self._learning:
+            self.service.cancel_learn()
+            self._learning = False
+            self.learn_btn.configure(text="Определить кнопку с пульта")
+            self.status_lbl.configure(text="Определение кнопки отменено")
+            return
+        self._learning = True
+        self.learn_btn.configure(text="Отмена (нажмите на пульте...)")
 
         def on_learned(kname: str):
             def ui_apply():
+                self._learning = False
                 old = self.cfg["keymap"][self.sel_slot]
                 self.cfg["keymap"][self.sel_slot] = kname
                 self.cfg["buttons"].setdefault(kname, self.sel_slot)
                 for m in self.cfg["modes"]:
                     if kname not in m["buttons"] or m["buttons"][kname] == "none":
                         m["buttons"][kname] = m["buttons"].get(old, "none")
-                C.save_config(self.cfg)
+                self._save_guarded()
                 self.service.update_config(self.cfg)
                 self.learn_btn.configure(text="Определить кнопку с пульта")
                 self._load_mode_page()
@@ -395,35 +377,43 @@ class RingWindowsApp:
     def _del_mode(self):
         if len(self.cfg["modes"]) <= 1:
             return
-        self.cfg["modes"].pop(self.sel_mode_idx)
+        removed = self.cfg["modes"].pop(self.sel_mode_idx)
+        if self.cfg["settings"].get("default_mode") == removed["id"]:
+            self.cfg["settings"]["default_mode"] = self.cfg["modes"][0]["id"]
         self.sel_mode_idx = max(0, self.sel_mode_idx - 1)
         self._refresh_modes_list()
         self._load_mode_page()
         self.service.update_config(self.cfg)
 
-    def _apply_settings(self):
+    def _save_guarded(self):
+        if self._config_error and not self._backed_up_corrupt:
+            C.backup_corrupt_config()
+            self._backed_up_corrupt = True
+            self._config_error = None
+        C.save_config(self.cfg)
+
+    def _sync_settings_vars(self):
         s = self.cfg["settings"]
         s["intercept_enabled"] = bool(self.var_intercept.get())
         s["autostart"] = bool(self.var_autostart.get())
+        s["notify"] = bool(self.var_notify.get())
         s["scroll_invert"] = bool(self.var_scroll_inv.get())
-        s["touch_invert_x"] = bool(self.var_tx_inv.get())
-        s["touch_invert_y"] = bool(self.var_ty_inv.get())
         s["mode_button"] = self.var_mode_btn.get().strip().upper()
         try:
             s["hold_ms"] = max(250, min(3000, int(self.var_hold_ms.get())))
         except ValueError:
             pass
-        try:
-            s["scroll_sensitivity"] = max(0.001, min(0.5, float(self.var_sens.get())))
-        except ValueError:
-            pass
-        WI.set_windows_autostart(s["autostart"])
+
+    def _apply_settings(self):
+        self._sync_settings_vars()
+        WI.set_windows_autostart(self.cfg["settings"]["autostart"])
         self.service.update_config(self.cfg)
-        C.save_config(self.cfg)
+        self._save_guarded()
         self.status_lbl.configure(text="Настройки применены и сохранены")
 
     def _save_all(self):
-        C.save_config(self.cfg)
+        self._sync_settings_vars()
+        self._save_guarded()
         self.service.update_config(self.cfg)
         self.status_lbl.configure(text=f"Сохранено в {C.CONFIG_PATH}")
 
@@ -496,13 +486,18 @@ class RingWindowsApp:
             conn = "● TL-X1 подключён" if st["connected"] else "◌ Перехват активен (ожидание TL-X1)"
             ev = f" | {st['last_event']}" if st.get("last_event") else ""
             self.status_lbl.configure(text=f"{conn} | режим: {st['mode_name']}{ev}")
-            self._refresh_modes_list()
+            if not st.get("learning"):
+                self._learning = False
+                self.learn_btn.configure(text="Определить кнопку с пульта")
+            if st.get("mode_id") != self._last_active_mode_id:
+                self._last_active_mode_id = st.get("mode_id", "")
+                self._refresh_modes_list()
 
         self.root.after(0, update)
 
     def _start_tray(self):
         menu = pystray.Menu(
-            pystray.MenuItem("Открыть TL-X1 Remote", lambda: self.root.after(0, self.root.deiconify)),
+            pystray.MenuItem("Открыть Пульт TL-X1", lambda: self.root.after(0, self.root.deiconify)),
             pystray.MenuItem("Следующий режим", lambda: self.service.step_mode(1)),
             pystray.MenuItem("Выход", lambda: self.root.after(0, self._quit_all)),
         )
@@ -510,7 +505,10 @@ class RingWindowsApp:
         self.tray_icon.run_detached()
 
     def _on_close(self):
-        C.save_config(self.cfg)
+        self.service.cancel_learn()
+        self._learning = False
+        self._sync_settings_vars()
+        self._save_guarded()
         if HAVE_TRAY and self.tray_icon is not None:
             self.root.withdraw()
         else:

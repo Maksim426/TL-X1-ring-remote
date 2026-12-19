@@ -7,7 +7,7 @@ BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$HOME/.local/share/applications"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 
-echo "==> Установка Кольцо-пульт TL-X1 (ring-remote) для Linux"
+echo "==> Установка Пульт TL-X1 (ring-remote) для Linux"
 mkdir -p "$APP_DIR" "$BIN_DIR" "$APPS_DIR" "$SYSTEMD_DIR"
 
 install -m 644 "$SRC_DIR/config.py" "$APP_DIR/config.py"

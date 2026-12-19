@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -51,7 +50,6 @@ import io.github.ringremote.tlx1.data.ConfigRepository
 import io.github.ringremote.tlx1.model.RingMode
 import io.github.ringremote.tlx1.model.actionPresets
 import io.github.ringremote.tlx1.model.actionSummary
-import io.github.ringremote.tlx1.model.gestureLabels
 import io.github.ringremote.tlx1.model.physicalSlots
 import io.github.ringremote.tlx1.service.DeviceStatus
 
@@ -67,10 +65,12 @@ fun RingRemoteScreen(
     val cfg by ConfigRepository.configFlow.collectAsState()
     val activeModeId by ConfigRepository.activeModeId.collectAsState()
     val lastEvent by ConfigRepository.lastEvent.collectAsState()
+    val learningCallback by ConfigRepository.learningCallback.collectAsState()
 
-    var selectedModeIdx by remember(cfg.modes.size) { mutableStateOf(0) }
+    var selectedModeIdx by remember { mutableStateOf(0) }
     var selectedSlot by remember { mutableStateOf("up") }
     var tabIndex by remember { mutableStateOf(0) }
+    var holdDraft by remember(cfg.settings.holdMs) { mutableStateOf(cfg.settings.holdMs.toFloat()) }
 
     val safeIdx = selectedModeIdx.coerceIn(0, (cfg.modes.size - 1).coerceAtLeast(0))
     val mode = cfg.modes[safeIdx]
@@ -86,17 +86,15 @@ fun RingRemoteScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Заголовок и статус пульта TL-X1
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("TL-X1 Пульт", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = RingText)
+                Text("Пульт TL-X1", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = RingText)
                 Text(
-                    "Управление миниатюрным Bluetooth-пультом TL-X1",
+                    "Кнопочный Bluetooth-пульт TL-X1 (7 кнопок)",
                     fontSize = 13.sp,
                     color = RingMuted
                 )
             }
 
-            // Карточка состояния
             Surface(
                 color = RingSurface,
                 shape = RoundedCornerShape(14.dp),
@@ -142,12 +140,12 @@ fun RingRemoteScreen(
                 }
             }
 
-            // Переключатель вкладок
+            // Переключатель вкладок: только 7 кнопок и настройки
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("Кнопки", "Жесты", "Настройки").forEachIndexed { idx, title ->
+                listOf("Кнопки", "Настройки").forEachIndexed { idx, title ->
                     val selected = tabIndex == idx
                     Surface(
                         color = if (selected) RingText else RingSurface,
@@ -197,7 +195,7 @@ fun RingRemoteScreen(
             }
 
             if (tabIndex == 0) {
-                // Схема 7 кнопок пульта TL-X1
+                // Схема ровно 7 физических кнопок пульта TL-X1
                 Surface(
                     color = RingSurface,
                     shape = RoundedCornerShape(16.dp),
@@ -216,7 +214,7 @@ fun RingRemoteScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             PadButton(mode, cfg.keymap["left"] ?: "KEY_PREVIOUSSONG", "◄", selectedSlot == "left") { selectedSlot = "left" }
-                            PadButton(mode, cfg.keymap["center"] ?: "KEY_PLAYPAUSE", "●", selectedSlot == "center") { selectedSlot = "center" }
+                            PadButton(mode, cfg.keymap["center"] ?: "KEY_PLAYPAUSE", "♡", selectedSlot == "center") { selectedSlot = "center" }
                             PadButton(mode, cfg.keymap["right"] ?: "KEY_NEXTSONG", "►", selectedSlot == "right") { selectedSlot = "right" }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -225,7 +223,7 @@ fun RingRemoteScreen(
                             Spacer(modifier = Modifier.size(82.dp))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
-                            PadButton(mode, cfg.keymap["power"] ?: "KEY_POWER", "PWR", selectedSlot == "power", pill = true) { selectedSlot = "power" }
+                            PadButton(mode, cfg.keymap["power"] ?: "KEY_POWER", "⏻", selectedSlot == "power", pill = true) { selectedSlot = "power" }
                             PadButton(mode, cfg.keymap["camera"] ?: "KEY_CAMERA", "CAM", selectedSlot == "camera", pill = true) { selectedSlot = "camera" }
                         }
 
@@ -246,9 +244,15 @@ fun RingRemoteScreen(
                         ActionDropdown(
                             selectedRaw = currentAction,
                             onSelect = { newRaw ->
-                                val updatedBtns = mode.buttons.toMutableMap().apply { put(evKey, newRaw) }
-                                val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(buttons = updatedBtns)) }
-                                ConfigRepository.save(context, cfg.copy(modes = updatedModes))
+                                val targetModeId = mode.id
+                                ConfigRepository.update(context) { latest ->
+                                    val updatedModes = latest.modes.map { m ->
+                                        if (m.id == targetModeId) {
+                                            m.copy(buttons = m.buttons.toMutableMap().apply { put(evKey, newRaw) })
+                                        } else m
+                                    }
+                                    latest.copy(modes = updatedModes)
+                                }
                             }
                         )
 
@@ -265,37 +269,29 @@ fun RingRemoteScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    ConfigRepository.startLearning { learnedKey ->
-                                        val updatedKm = cfg.keymap.toMutableMap().apply { put(selectedSlot, learnedKey) }
-                                        ConfigRepository.save(context, cfg.copy(keymap = updatedKm))
+                                    if (learningCallback != null) {
+                                        ConfigRepository.cancelLearning()
+                                    } else {
+                                        val slotSnapshot = selectedSlot
+                                        ConfigRepository.startLearning { learnedKey ->
+                                            ConfigRepository.update(context) { latest ->
+                                                val oldKey = latest.keymap[slotSnapshot]
+                                                val updatedKm = latest.keymap.toMutableMap().apply { put(slotSnapshot, learnedKey) }
+                                                val updatedBtns = latest.buttons.toMutableMap().apply { putIfAbsent(learnedKey, slotSnapshot) }
+                                                val updatedModes = latest.modes.map { m ->
+                                                    val mb = m.buttons.toMutableMap()
+                                                    if (oldKey != null && (mb[learnedKey].isNullOrBlank() || mb[learnedKey] == "none")) {
+                                                        mb[learnedKey] = mb[oldKey] ?: "none"
+                                                    }
+                                                    m.copy(buttons = mb)
+                                                }
+                                                latest.copy(keymap = updatedKm, buttons = updatedBtns, modes = updatedModes)
+                                            }
+                                        }
                                     }
                                 }
                             ) {
-                                Text("С пульта")
-                            }
-                        }
-                    }
-                }
-            } else if (tabIndex == 1) {
-                Surface(
-                    color = RingSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, RingBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Свайпы и касания", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = RingText)
-                        gestureLabels.forEach { (gkey, glabel) ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("$glabel ($gkey)", fontSize = 13.sp, color = RingMuted)
-                                ActionDropdown(
-                                    selectedRaw = mode.gestures[gkey] ?: "none",
-                                    onSelect = { newRaw ->
-                                        val updatedG = mode.gestures.toMutableMap().apply { put(gkey, newRaw) }
-                                        val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(gestures = updatedG)) }
-                                        ConfigRepository.save(context, cfg.copy(modes = updatedModes))
-                                    }
-                                )
+                                Text(if (learningCallback != null) "Отмена" else "С пульта")
                             }
                         }
                     }
@@ -310,11 +306,14 @@ fun RingRemoteScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Настройки и обмен config.toml", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = RingText)
 
-                        Text("Удержание смены режима: ${cfg.settings.holdMs} мс", fontSize = 13.sp, color = RingText)
+                        Text("Удержание смены режима: ${holdDraft.toInt()} мс", fontSize = 13.sp, color = RingText)
                         Slider(
-                            value = cfg.settings.holdMs.toFloat(),
-                            onValueChange = { v ->
-                                ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(holdMs = v.toInt())))
+                            value = holdDraft,
+                            onValueChange = { v -> holdDraft = v },
+                            onValueChangeFinished = {
+                                ConfigRepository.update(context) { latest ->
+                                    latest.copy(settings = latest.settings.copy(holdMs = holdDraft.toInt()))
+                                }
                             },
                             valueRange = 250f..3000f
                         )
@@ -328,7 +327,9 @@ fun RingRemoteScreen(
                             Switch(
                                 checked = cfg.settings.notify,
                                 onCheckedChange = {
-                                    ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(notify = it)))
+                                    ConfigRepository.update(context) { latest ->
+                                        latest.copy(settings = latest.settings.copy(notify = it))
+                                    }
                                 }
                             )
                         }
@@ -338,11 +339,13 @@ fun RingRemoteScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Инвертировать скролл", color = RingText, fontSize = 14.sp)
+                            Text("Инвертировать прокрутку (для кнопок со скроллом)", color = RingText, fontSize = 14.sp)
                             Switch(
                                 checked = cfg.settings.scrollInvert,
                                 onCheckedChange = {
-                                    ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(scrollInvert = it)))
+                                    ConfigRepository.update(context) { latest ->
+                                        latest.copy(settings = latest.settings.copy(scrollInvert = it))
+                                    }
                                 }
                             )
                         }
@@ -350,8 +353,13 @@ fun RingRemoteScreen(
                         OutlinedTextField(
                             value = mode.name,
                             onValueChange = { newName ->
-                                val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(name = newName)) }
-                                ConfigRepository.save(context, cfg.copy(modes = updatedModes))
+                                val targetModeId = mode.id
+                                ConfigRepository.update(context) { latest ->
+                                    val updatedModes = latest.modes.map { m ->
+                                        if (m.id == targetModeId) m.copy(name = newName) else m
+                                    }
+                                    latest.copy(modes = updatedModes)
+                                }
                             },
                             label = { Text("Название выбранного режима") },
                             modifier = Modifier.fillMaxWidth(),
@@ -406,7 +414,7 @@ private fun PadButton(
         ) {
             Text(
                 glyph,
-                fontSize = if (pill) 13.sp else 18.sp,
+                fontSize = if (pill) 15.sp else 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) RingBg else RingText
             )

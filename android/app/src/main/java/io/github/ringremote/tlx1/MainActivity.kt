@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             runCatching {
                 val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+                require(raw.isNotBlank()) { "Пустой файл" }
                 ConfigRepository.importToml(this, raw)
                 Toast.makeText(this, "config.toml импортирован", Toast.LENGTH_SHORT).show()
             }.onFailure {

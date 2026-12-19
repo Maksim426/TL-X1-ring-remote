@@ -1,6 +1,6 @@
 {
   "name": "TL-X1 Ring Remote — Управление пультом",
-  "description": "Кроссплатформенный комплекс управления миниатюрным Bluetooth-пультом TL-X1 для Linux, Windows и Android с редактором config.toml, симулятором жестов и готовыми GitHub Actions сборками (.deb, .exe, .apk).",
+  "description": "Кроссплатформенный комплекс управления миниатюрным Bluetooth-пультом TL-X1 для Linux, Windows и Android с единым config.toml и сборками GitHub Actions (.deb, .exe, .apk).",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

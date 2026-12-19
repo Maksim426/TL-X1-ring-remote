@@ -16,7 +16,7 @@ object ConfigRepository {
     private val _configFlow = MutableStateFlow(RingConfig())
     val configFlow: StateFlow<RingConfig> = _configFlow.asStateFlow()
 
-    private val _activeModeId = MutableStateFlow("scroll")
+    private val _activeModeId = MutableStateFlow("media")
     val activeModeId: StateFlow<String> = _activeModeId.asStateFlow()
 
     private val _lastEvent = MutableStateFlow("")
@@ -28,11 +28,17 @@ object ConfigRepository {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    private var learnUntilMs = 0L
+
     fun ensureLoaded(context: Context): RingConfig {
         if (loaded) return _configFlow.value
         val file = File(context.filesDir, FILE_NAME)
         val cfg = if (file.exists()) {
-            runCatching { TomlCodec.decode(file.readText(Charsets.UTF_8)) }.getOrElse { RingConfig() }
+            runCatching { TomlCodec.decode(file.readText(Charsets.UTF_8)) }.getOrElse {
+                postEvent("Ошибка чтения config.toml — загружены стандартные режимы")
+                RingConfig()
+            }
         } else {
             RingConfig().also { saveInternal(context, it) }
         }
@@ -50,6 +56,11 @@ object ConfigRepository {
         if (cfg.modes.none { it.id == _activeModeId.value }) {
             setActiveMode(context, cfg.modes.first().id)
         }
+    }
+
+    fun update(context: Context, transform: (RingConfig) -> RingConfig) {
+        val next = transform(_configFlow.value)
+        save(context, next)
     }
 
     fun setActiveMode(context: Context, modeId: String) {
@@ -75,13 +86,21 @@ object ConfigRepository {
     }
 
     fun startLearning(onLearned: (String) -> Unit) {
+        learnUntilMs = System.currentTimeMillis() + 10_000L
         _learningCallback.value = onLearned
-        postEvent("Нажмите кнопку на пульте TL-X1...")
+        postEvent("Нажмите кнопку на пульте TL-X1 (10 с)...")
     }
 
     fun consumeLearning(keyName: String): Boolean {
         val cb = _learningCallback.value ?: return false
+        if (System.currentTimeMillis() > learnUntilMs) {
+            _learningCallback.value = null
+            learnUntilMs = 0L
+            postEvent("Время ожидания определения кнопки истекло")
+            return false
+        }
         _learningCallback.value = null
+        learnUntilMs = 0L
         postEvent("Определена кнопка: $keyName")
         cb(keyName)
         return true
@@ -89,6 +108,7 @@ object ConfigRepository {
 
     fun cancelLearning() {
         _learningCallback.value = null
+        learnUntilMs = 0L
     }
 
     fun exportToml(): String = TomlCodec.encode(_configFlow.value)
@@ -103,7 +123,11 @@ object ConfigRepository {
     private fun saveInternal(context: Context, cfg: RingConfig) {
         val file = File(context.filesDir, FILE_NAME)
         val tmp = File(context.filesDir, "$FILE_NAME.tmp")
-        tmp.writeText(TomlCodec.encode(cfg), Charsets.UTF_8)
-        tmp.renameTo(file)
+        val content = TomlCodec.encode(cfg)
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 }

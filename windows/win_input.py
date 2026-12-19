@@ -294,6 +294,7 @@ class KeyboardHook:
         self.on_key_event = on_key_event
         self._thread: threading.Thread | None = None
         self._thread_id = 0
+        self._started = threading.Event()
         self._hook = None
         self._proc = None
         self._running = False
@@ -302,16 +303,20 @@ class KeyboardHook:
         if not IS_WINDOWS or self._running:
             return
         self._running = True
+        self._started.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+        self._started.wait(timeout=1.0)
 
     def stop(self):
         self._running = False
+        self._started.wait(timeout=0.5)
         if IS_WINDOWS and self._thread_id:
             user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
         if self._thread:
             self._thread.join(timeout=1.5)
             self._thread = None
+        self._thread_id = 0
 
     def _loop(self):
         self._thread_id = kernel32.GetCurrentThreadId()
@@ -334,6 +339,7 @@ class KeyboardHook:
 
         self._proc = HOOKPROC(callback)
         self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0)
+        self._started.set()
         msg = wintypes.MSG()
         while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))

@@ -1,4 +1,10 @@
-"""Общий модуль кольца-пульта TL-X1 (ring-remote): пути, конфиг, профили, режимы."""
+"""Общий модуль кнопочного пульта TL-X1 (ring-remote): пути, конфиг, профили, режимы.
+
+Поддерживается единственная модель устройства: 7-кнопочный Bluetooth-пульт TL-X1
+без сенсорной поверхности и жестов:
+- крестовина: ▲ (up), ◄ (left), ♡ (center), ► (right), ▼ (down)
+- нижний ряд: ⏻ (power, слева), камера (camera, справа)
+"""
 from __future__ import annotations
 
 import copy
@@ -6,12 +12,14 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 import tomllib
 from pathlib import Path
 
-APP_NAME = "Кольцо-пульт TL-X1"
-APP_SHORT_NAME = "Кольцо-пульт"
-APP_SUBTITLE = "Управление миниатюрным Bluetooth-пультом TL-X1"
+APP_NAME = "Пульт TL-X1"
+APP_SHORT_NAME = "Пульт TL-X1"
+APP_SUBTITLE = "Кнопочный Bluetooth-пульт TL-X1 (7 кнопок)"
 VERSION = "1.0.0"
 DEVICE_PREFIX = "TL-X1"
 
@@ -21,29 +29,33 @@ PROFILES_DIR = CONFIG_DIR / "profiles"
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
 STATE_PATH = RUNTIME_DIR / "ring-remote-state.json"
 CMD_PATH = RUNTIME_DIR / "ring-remote-cmd.json"
+CMD_DIR = RUNTIME_DIR / "ring-remote-cmds"
 LOCK_PATH = RUNTIME_DIR / "ring-remote-daemon.lock"
+_CMD_SEQ = 0
+_CMD_LOCK = threading.Lock()
 
-# Физические кнопки миниатюрного пульта TL-X1:
+# Ровно 7 физических кнопок пульта TL-X1:
 # (slot_id, glyph, symbolic_icon|None, подпись, (row, col), дефолтный KEY_*)
+# Точный код кнопки всегда можно переопределить через обучение нажатием с пульта.
 PHYSICAL_SLOTS = [
     ("up", "▲", None, "Вверх", (0, 1), "KEY_VOLUMEUP"),
     ("left", "◄", None, "Влево", (1, 0), "KEY_PREVIOUSSONG"),
-    ("center", "●", None, "Центр", (1, 1), "KEY_PLAYPAUSE"),
+    ("center", "♡", None, "Центр (♡)", (1, 1), "KEY_PLAYPAUSE"),
     ("right", "►", None, "Вправо", (1, 2), "KEY_NEXTSONG"),
     ("down", "▼", None, "Вниз", (2, 1), "KEY_VOLUMEDOWN"),
-    ("power", "PWR", "system-shutdown-symbolic", "Питание", (3, 0), "KEY_POWER"),
+    ("power", "⏻", "system-shutdown-symbolic", "Питание", (3, 0), "KEY_POWER"),
     ("camera", "CAM", "camera-photo-symbolic", "Камера", (3, 2), "KEY_CAMERA"),
 ]
 DEFAULT_KEYMAP = {slot: key for slot, _, _, _, _, key in PHYSICAL_SLOTS}
 
 # Монохромные системные иконки GTK (symbolic) — строго ч/б
 MONO_ICONS = [
-    ("input-mouse-symbolic", "Мышь / скролл"),
+    ("audio-headphones-symbolic", "Медиа"),
     ("input-keyboard-symbolic", "Стрелки / клавиши"),
     ("preferences-system-windows-symbolic", "Окна"),
     ("applications-games-symbolic", "Игра"),
     ("system-run-symbolic", "Команды / программы"),
-    ("audio-headphones-symbolic", "Медиа"),
+    ("input-mouse-symbolic", "Скролл кнопками"),
     ("web-browser-symbolic", "Браузер"),
     ("folder-documents-symbolic", "Файлы"),
     ("emblem-system-symbolic", "Система"),
@@ -73,42 +85,18 @@ BUTTON_LABELS = {
     "KEY_VOLUMEDOWN": "Вниз",
     "KEY_PREVIOUSSONG": "Влево",
     "KEY_NEXTSONG": "Вправо",
-    "KEY_PLAYPAUSE": "Центр",
+    "KEY_PLAYPAUSE": "Центр (♡)",
     "KEY_POWER": "Питание",
     "KEY_CAMERA": "Камера",
-    "KEY_MUTE": "Mute",
-    "KEY_HOMEPAGE": "Домой",
-    "KEY_BACK": "Назад",
-    "KEY_MENU": "Меню",
-    "KEY_WWW": "Браузер",
-    "KEY_ENTER": "Enter",
-    "KEY_ZOOMIN": "Зум +",
-    "KEY_ZOOMOUT": "Зум −",
 }
 
-GESTURES = [
-    ("tap", "Тап по поверхности"),
-    ("double_tap", "Двойной тап"),
-    ("hold", "Удержание поверхности"),
-    ("swipe_up", "Свайп вверх"),
-    ("swipe_down", "Свайп вниз"),
-    ("swipe_left", "Свайп влево"),
-    ("swipe_right", "Свайп вправо"),
-]
-
-TOUCH_MODES = [
-    ("scroll", "Скролл (как тачпад)"),
-    ("gestures", "Жесты (свайпы -> действия)"),
-    ("off", "Выключена"),
-]
-
 MODE_TEMPLATES = [
-    ("scroll", "Скролл и медиа", "input-mouse-symbolic", "Скролл поверхностью, громкость, треки, mute"),
-    ("arrows", "Стрелки", "input-keyboard-symbolic", "Работает как стрелки ↑↓←→, Enter и Esc"),
+    ("media", "Медиа и громкость", "audio-headphones-symbolic", "Громкость, треки, пауза, mute"),
+    ("arrows", "Стрелки", "input-keyboard-symbolic", "Клавиши ↑↓←→, Enter и Esc"),
     ("windows", "Окна и столы", "preferences-system-windows-symbolic", "Переключение окон, столов, fullscreen"),
     ("apps", "Команды и программы", "system-run-symbolic", "Быстрый запуск своих команд и приложений"),
-    ("game", "Игра", "applications-games-symbolic", "Свайпы WASD, кнопки 1/2/3/4, Space, Esc"),
-    ("empty", "Пустой режим", "starred-symbolic", "Все кнопки и жесты очищены"),
+    ("game", "Игра", "applications-games-symbolic", "Кнопки 1/2/3/4, Space, Esc"),
+    ("empty", "Пустой режим", "starred-symbolic", "Все 7 кнопок очищены"),
 ]
 
 ACTION_PRESETS = [
@@ -206,7 +194,7 @@ def parse_action(action: str):
             return preset, max(1, min(50, n))
         return "raw", s
     if head == "workspace":
-        return ("workspace_num", int(rest)) if rest.isdigit() else ("raw", s)
+        return ("workspace_num", max(1, min(99, int(rest)))) if rest.isdigit() else ("raw", s)
     if head == "mode" and rest.startswith("set:"):
         return "mode_set", rest[4:]
     if head in ("exec", "app", "url", "key", "text"):
@@ -232,7 +220,7 @@ def build_action(preset: str, param=None) -> str:
             n = int(param) if param is not None else 1
         except (TypeError, ValueError):
             n = 1
-        return f"workspace:{max(1, n)}"
+        return f"workspace:{max(1, min(99, n))}"
     if preset == "mode_set":
         pid = str(param or "").strip()
         return f"mode:set:{pid}" if pid else "none"
@@ -251,15 +239,10 @@ def _empty_buttons(extra_keys=()):
     return res
 
 
-def _empty_gestures():
-    return {g: "none" for g, _ in GESTURES}
-
-
-def _template_payload(template: str, keymap=None):
+def _template_buttons(template: str, keymap=None):
     km = keymap or DEFAULT_KEYMAP
     b = _empty_buttons(km.values())
-    g = _empty_gestures()
-    if template == "scroll":
+    if template in ("media", "scroll"):
         b.update({
             km["up"]: "volume_up",
             km["down"]: "volume_down",
@@ -267,18 +250,8 @@ def _template_payload(template: str, keymap=None):
             km["right"]: "media_next",
             km["center"]: "media_play_pause",
             km["camera"]: "volume_mute",
-            "KEY_MUTE": "volume_mute",
         })
-        g.update({
-            "tap": "media_play_pause",
-            "double_tap": "volume_mute",
-            "swipe_up": "scroll:up:3",
-            "swipe_down": "scroll:down:3",
-            "swipe_left": "scroll:left:3",
-            "swipe_right": "scroll:right:3",
-        })
-        return "scroll", b, g
-    if template == "arrows":
+    elif template == "arrows":
         b.update({
             km["up"]: "key:KEY_UP",
             km["down"]: "key:KEY_DOWN",
@@ -286,19 +259,8 @@ def _template_payload(template: str, keymap=None):
             km["right"]: "key:KEY_RIGHT",
             km["center"]: "key:KEY_ENTER",
             km["camera"]: "key:KEY_ESC",
-            "KEY_MUTE": "key:KEY_ESC",
         })
-        g.update({
-            "tap": "key:KEY_ENTER",
-            "double_tap": "key:KEY_BACKSPACE",
-            "hold": "key:KEY_ESC",
-            "swipe_up": "key:KEY_UP",
-            "swipe_down": "key:KEY_DOWN",
-            "swipe_left": "key:KEY_LEFT",
-            "swipe_right": "key:KEY_RIGHT",
-        })
-        return "gestures", b, g
-    if template == "apps":
+    elif template == "apps":
         b.update({
             km["up"]: "volume_up",
             km["down"]: "volume_down",
@@ -307,16 +269,7 @@ def _template_payload(template: str, keymap=None):
             km["center"]: "drawer:toggle:launcher",
             km["camera"]: "window:close",
         })
-        g.update({
-            "tap": "drawer:toggle:launcher",
-            "double_tap": "drawer:toggle:dashboard",
-            "swipe_up": "workspace:next",
-            "swipe_down": "workspace:prev",
-            "swipe_left": "window:prev",
-            "swipe_right": "window:next",
-        })
-        return "gestures", b, g
-    if template == "windows":
+    elif template == "windows":
         b.update({
             km["up"]: "window:fullscreen",
             km["down"]: "window:float",
@@ -325,17 +278,7 @@ def _template_payload(template: str, keymap=None):
             km["center"]: "drawer:toggle:launcher",
             km["camera"]: "window:close",
         })
-        g.update({
-            "tap": "drawer:toggle:launcher",
-            "double_tap": "drawer:toggle:dashboard",
-            "hold": "window:close",
-            "swipe_up": "workspace:next",
-            "swipe_down": "workspace:prev",
-            "swipe_left": "window:prev",
-            "swipe_right": "window:next",
-        })
-        return "gestures", b, g
-    if template == "game":
+    elif template == "game":
         b.update({
             km["up"]: "key:KEY_1",
             km["down"]: "key:KEY_2",
@@ -344,36 +287,23 @@ def _template_payload(template: str, keymap=None):
             km["center"]: "key:KEY_SPACE",
             km["camera"]: "key:KEY_ESC",
         })
-        g.update({
-            "tap": "key:KEY_SPACE",
-            "double_tap": "key:KEY_E",
-            "hold": "key:KEY_TAB",
-            "swipe_up": "key:KEY_W",
-            "swipe_down": "key:KEY_S",
-            "swipe_left": "key:KEY_A",
-            "swipe_right": "key:KEY_D",
-        })
-        return "gestures", b, g
-    return "gestures", b, g
+    return b
 
 
 def default_modes(keymap=None):
     res = []
     for mid, name, icon in (
-        ("scroll", "Скролл", "input-mouse-symbolic"),
+        ("media", "Медиа", "audio-headphones-symbolic"),
         ("arrows", "Стрелки", "input-keyboard-symbolic"),
         ("windows", "Окна", "preferences-system-windows-symbolic"),
         ("apps", "Команды", "system-run-symbolic"),
         ("game", "Игра", "applications-games-symbolic"),
     ):
-        touch, buttons, gestures = _template_payload(mid, keymap)
         res.append({
             "id": mid,
             "name": name,
             "icon": icon,
-            "touch": touch,
-            "buttons": buttons,
-            "gestures": gestures,
+            "buttons": _template_buttons(mid, keymap),
         })
     return res
 
@@ -384,13 +314,10 @@ def default_config():
         "settings": {
             "mode_button": "KEY_NEXTSONG",
             "hold_ms": 700,
-            "scroll_sensitivity": 0.04,
             "scroll_invert": False,
             "scroll_focused": False,
-            "touch_invert_x": True,
-            "touch_invert_y": True,
             "notify": True,
-            "default_mode": "scroll",
+            "default_mode": "media",
         },
         "keymap": km,
         "buttons": dict(BUTTON_LABELS),
@@ -407,19 +334,16 @@ def _unique_id(base: str, used: set[str]) -> str:
     return pid
 
 
-def make_mode(name="Новый режим", icon="starred-symbolic", modes_existing=None, template="scroll", keymap=None):
+def make_mode(name="Новый режим", icon="starred-symbolic", modes_existing=None, template="media", keymap=None):
     existing = {m.get("id") for m in (modes_existing or [])}
     i = 1
     while f"custom_{i}" in existing:
         i += 1
-    touch, buttons, gestures = _template_payload(template, keymap)
     return {
         "id": f"custom_{i}",
         "name": name,
         "icon": icon,
-        "touch": touch,
-        "buttons": buttons,
-        "gestures": gestures,
+        "buttons": _template_buttons(template, keymap),
     }
 
 
@@ -436,10 +360,11 @@ def _resolve_icon(raw_mode: dict) -> str:
     if icon and icon.endswith("-symbolic"):
         return icon
     emoji = str(raw_mode.get("emoji") or "").replace("\ufe0f", "").strip()
-    return _LEGACY_EMOJI_TO_ICON.get(emoji, "input-mouse-symbolic")
+    return _LEGACY_EMOJI_TO_ICON.get(emoji, "audio-headphones-symbolic")
 
 
 def normalize(cfg):
+    """Нормализует конфиг и мягко игнорирует устаревшие поля старых версий."""
     d = default_config()
     if not isinstance(cfg, dict):
         return d
@@ -463,7 +388,8 @@ def normalize(cfg):
     if isinstance(raw_buttons, dict):
         for k, v in raw_buttons.items():
             kk = str(k).strip().upper()
-            buttons[kk] = BUTTON_LABELS.get(kk, str(v))
+            if kk in keymap.values() or kk in BUTTON_LABELS:
+                buttons[kk] = BUTTON_LABELS.get(kk, str(v))
     for slot, _, _, label, _, _ in PHYSICAL_SLOTS:
         buttons.setdefault(keymap[slot], label)
 
@@ -479,14 +405,8 @@ def normalize(cfg):
         settings["hold_ms"] = max(250, min(3000, int(settings.get("hold_ms", 700))))
     except (TypeError, ValueError):
         settings["hold_ms"] = 700
-    try:
-        settings["scroll_sensitivity"] = max(0.001, min(0.5, float(settings.get("scroll_sensitivity", 0.04))))
-    except (TypeError, ValueError):
-        settings["scroll_sensitivity"] = 0.04
     settings["scroll_invert"] = bool(settings.get("scroll_invert", False))
     settings["scroll_focused"] = bool(settings.get("scroll_focused", False))
-    settings["touch_invert_x"] = bool(settings.get("touch_invert_x", True))
-    settings["touch_invert_y"] = bool(settings.get("touch_invert_y", True))
     settings["notify"] = bool(settings.get("notify", True))
     settings["default_mode"] = str(settings.get("default_mode") or "")
 
@@ -501,27 +421,16 @@ def normalize(cfg):
             if not mid or mid in used_ids:
                 mid = _unique_id(mid or "mode", used_ids)
             used_ids.add(mid)
-            touch = m.get("touch", "gestures")
-            if touch not in ("scroll", "gestures", "off"):
-                touch = "gestures"
             mb = _empty_buttons(buttons.keys())
             raw_mb = m.get("buttons")
             if isinstance(raw_mb, dict):
                 for k, v in raw_mb.items():
                     mb[str(k).strip().upper()] = str(v)
-            gest = _empty_gestures()
-            raw_g = m.get("gestures")
-            if isinstance(raw_g, dict):
-                for gk, _ in GESTURES:
-                    if gk in raw_g:
-                        gest[gk] = str(raw_g[gk])
             modes.append({
                 "id": mid,
                 "name": str(m.get("name") or "Режим"),
                 "icon": _resolve_icon(m),
-                "touch": touch,
                 "buttons": mb,
-                "gestures": gest,
             })
     if not modes:
         modes = default_modes(keymap)
@@ -542,22 +451,16 @@ def _toml_key(k: str) -> str:
 def _toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
-    if isinstance(v, (int, float)):
+    if isinstance(v, int):
         return repr(v)
     if isinstance(v, str):
         return json.dumps(v, ensure_ascii=False)
-    if isinstance(v, (list, tuple)):
-        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
-    if isinstance(v, dict):
-        if not v:
-            return "{}"
-        return "{ " + ", ".join(f"{_toml_key(str(k))} = {_toml_value(x)}" for k, x in v.items()) + " }"
     raise TypeError(f"unsupported TOML type: {type(v)!r}")
 
 
 def dumps_config(cfg) -> str:
     out = [
-        f"# Конфигурация миниатюрного пульта TL-X1 (ring-remote v{VERSION}).",
+        f"# Конфигурация 7-кнопочного пульта TL-X1 (ring-remote v{VERSION}).",
         "# Общий формат для Linux, Windows и Android.",
         "",
         "[settings]",
@@ -576,15 +479,11 @@ def dumps_config(cfg) -> str:
             "[[modes]]",
             f'id = {_toml_value(mode["id"])}',
             f'name = {_toml_value(mode["name"])}',
-            f'icon = {_toml_value(mode.get("icon", "input-mouse-symbolic"))}',
-            f'touch = {_toml_value(mode["touch"])}',
+            f'icon = {_toml_value(mode.get("icon", "audio-headphones-symbolic"))}',
             "",
             "[modes.buttons]",
         ]
         for k, v in mode["buttons"].items():
-            out.append(f"{_toml_key(k)} = {_toml_value(v)}")
-        out += ["", "[modes.gestures]"]
-        for k, v in mode["gestures"].items():
             out.append(f"{_toml_key(k)} = {_toml_value(v)}")
     return "\n".join(out) + "\n"
 
@@ -592,6 +491,7 @@ def dumps_config(cfg) -> str:
 def _write_atomic(path: Path, text: str, mode: int | None = None):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.stem + "-", suffix=path.suffix, dir=str(path.parent))
+    replaced = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
@@ -601,15 +501,29 @@ def _write_atomic(path: Path, text: str, mode: int | None = None):
             except OSError:
                 pass
         os.replace(tmp, path)
+        replaced = True
     finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        if not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def save_config(cfg):
     _write_atomic(CONFIG_PATH, dumps_config(normalize(cfg)))
+
+
+def backup_corrupt_config() -> Path | None:
+    if not CONFIG_PATH.exists():
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    bak = CONFIG_DIR / f"config.corrupt-{stamp}.toml"
+    try:
+        bak.write_bytes(CONFIG_PATH.read_bytes())
+        return bak
+    except OSError:
+        return None
 
 
 def load_config_file(path: Path):
@@ -625,6 +539,14 @@ def load_config():
         save_config(cfg)
         return normalize(cfg)
     return load_config_file(CONFIG_PATH)
+
+
+def load_config_safe():
+    """Загружает конфиг без падения. Возвращает (cfg, error_message | None)."""
+    try:
+        return load_config(), None
+    except Exception as e:
+        return default_config(), f"Повреждён {CONFIG_PATH.name}: {e}"
 
 
 def sanitize_profile_name(name: str) -> str:
@@ -648,11 +570,17 @@ def save_profile(name: str, cfg) -> str:
 
 
 def load_profile(name: str):
-    return load_config_file(PROFILES_DIR / f"{sanitize_profile_name(name)}.toml")
+    clean = sanitize_profile_name(name)
+    if not clean:
+        raise ValueError("Некорректное имя профиля")
+    return load_config_file(PROFILES_DIR / f"{clean}.toml")
 
 
 def delete_profile(name: str):
-    p = PROFILES_DIR / f"{sanitize_profile_name(name)}.toml"
+    clean = sanitize_profile_name(name)
+    if not clean:
+        return
+    p = PROFILES_DIR / f"{clean}.toml"
     if p.exists():
         p.unlink()
 
@@ -673,7 +601,52 @@ def read_state():
 
 
 def send_cmd(payload: dict):
+    global _CMD_SEQ
     try:
-        _write_atomic(CMD_PATH, json.dumps(payload, ensure_ascii=False), mode=0o600)
+        CMD_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(CMD_DIR, 0o700)
+        except OSError:
+            pass
+        with _CMD_LOCK:
+            _CMD_SEQ += 1
+            seq = _CMD_SEQ
+        fname = f"{time.time_ns()}-{os.getpid()}-{seq}.json"
+        _write_atomic(CMD_DIR / fname, json.dumps(payload, ensure_ascii=False), mode=0o600)
     except Exception:
-        pass
+        try:
+            _write_atomic(CMD_PATH, json.dumps(payload, ensure_ascii=False), mode=0o600)
+        except Exception:
+            pass
+
+
+def pop_cmds() -> list[dict]:
+    """Атомарно забирает все накопившиеся IPC-команды (очередь + legacy CMD_PATH)."""
+    cmds: list[dict] = []
+    if CMD_PATH.exists():
+        try:
+            raw = CMD_PATH.read_text(encoding="utf-8")
+            CMD_PATH.unlink(missing_ok=True)
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                cmds.append(data)
+        except Exception:
+            CMD_PATH.unlink(missing_ok=True)
+    if CMD_DIR.is_dir():
+        try:
+            files = sorted(p for p in CMD_DIR.iterdir() if p.is_file() and p.suffix == ".json")
+        except OSError:
+            files = []
+        for p in files:
+            try:
+                raw = p.read_text(encoding="utf-8")
+                p.unlink(missing_ok=True)
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    cmds.append(data)
+            except Exception:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return cmds

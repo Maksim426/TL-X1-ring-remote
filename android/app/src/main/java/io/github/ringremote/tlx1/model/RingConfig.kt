@@ -3,21 +3,16 @@ package io.github.ringremote.tlx1.model
 data class RingSettings(
     val modeButton: String = "KEY_NEXTSONG",
     val holdMs: Int = 700,
-    val scrollSensitivity: Float = 0.04f,
     val scrollInvert: Boolean = false,
-    val touchInvertX: Boolean = true,
-    val touchInvertY: Boolean = true,
     val notify: Boolean = true,
-    val defaultMode: String = "scroll"
+    val defaultMode: String = "media"
 )
 
 data class RingMode(
     val id: String,
     val name: String,
-    val icon: String = "input-mouse-symbolic",
-    val touch: String = "gestures",
-    val buttons: Map<String, String> = emptyMap(),
-    val gestures: Map<String, String> = emptyMap()
+    val icon: String = "audio-headphones-symbolic",
+    val buttons: Map<String, String> = emptyMap()
 )
 
 data class RingConfig(
@@ -42,10 +37,10 @@ data class ActionPreset(
 val physicalSlots = listOf(
     PhysicalSlot("up", "▲", "Вверх", "KEY_VOLUMEUP"),
     PhysicalSlot("left", "◄", "Влево", "KEY_PREVIOUSSONG"),
-    PhysicalSlot("center", "●", "Центр", "KEY_PLAYPAUSE"),
+    PhysicalSlot("center", "♡", "Центр (♡)", "KEY_PLAYPAUSE"),
     PhysicalSlot("right", "►", "Вправо", "KEY_NEXTSONG"),
     PhysicalSlot("down", "▼", "Вниз", "KEY_VOLUMEDOWN"),
-    PhysicalSlot("power", "PWR", "Питание", "KEY_POWER"),
+    PhysicalSlot("power", "⏻", "Питание", "KEY_POWER"),
     PhysicalSlot("camera", "CAM", "Камера", "KEY_CAMERA")
 )
 
@@ -56,24 +51,9 @@ val defaultButtonLabels: Map<String, String> = mapOf(
     "KEY_VOLUMEDOWN" to "Вниз",
     "KEY_PREVIOUSSONG" to "Влево",
     "KEY_NEXTSONG" to "Вправо",
-    "KEY_PLAYPAUSE" to "Центр",
+    "KEY_PLAYPAUSE" to "Центр (♡)",
     "KEY_POWER" to "Питание",
-    "KEY_CAMERA" to "Камера",
-    "KEY_MUTE" to "Mute",
-    "KEY_HOMEPAGE" to "Домой",
-    "KEY_BACK" to "Назад",
-    "KEY_MENU" to "Меню",
-    "KEY_ENTER" to "Enter"
-)
-
-val gestureLabels: List<Pair<String, String>> = listOf(
-    "tap" to "Тап по поверхности",
-    "double_tap" to "Двойной тап",
-    "hold" to "Удержание поверхности",
-    "swipe_up" to "Свайп вверх",
-    "swipe_down" to "Свайп вниз",
-    "swipe_left" to "Свайп влево",
-    "swipe_right" to "Свайп вправо"
+    "KEY_CAMERA" to "Камера"
 )
 
 val actionPresets: List<ActionPreset> = listOf(
@@ -85,11 +65,11 @@ val actionPresets: List<ActionPreset> = listOf(
     ActionPreset("media_next", "Медиа: След. трек"),
     ActionPreset("media_prev", "Медиа: Пред. трек"),
     ActionPreset("media_stop", "Медиа: Стоп"),
-    ActionPreset("scroll:up:3", "Свайп / скролл вверх"),
-    ActionPreset("scroll:down:3", "Свайп / скролл вниз"),
-    ActionPreset("scroll:left:3", "Свайп / скролл влево"),
-    ActionPreset("scroll:right:3", "Свайп / скролл вправо"),
-    ActionPreset("click:left", "Тап по центру экрана"),
+    ActionPreset("scroll:up:3", "Прокрутка экрана вверх"),
+    ActionPreset("scroll:down:3", "Прокрутка экрана вниз"),
+    ActionPreset("scroll:left:3", "Прокрутка экрана влево"),
+    ActionPreset("scroll:right:3", "Прокрутка экрана вправо"),
+    ActionPreset("click:left", "Нажатие по центру экрана"),
     ActionPreset("key:KEY_BACK", "Навигация: Назад"),
     ActionPreset("key:KEY_HOMEPAGE", "Навигация: Домой"),
     ActionPreset("window:next", "Недавние приложения"),
@@ -114,55 +94,37 @@ fun actionSummary(raw: String): String {
 
 fun defaultModes(): List<RingMode> = listOf(
     RingMode(
-        id = "scroll",
-        name = "Скролл и медиа",
-        icon = "input-mouse-symbolic",
-        touch = "scroll",
+        id = "media",
+        name = "Медиа",
+        icon = "audio-headphones-symbolic",
         buttons = mapOf(
-            "KEY_VOLUMEUP" to "scroll:up:3",
-            "KEY_VOLUMEDOWN" to "scroll:down:3",
+            "KEY_VOLUMEUP" to "volume_up",
+            "KEY_VOLUMEDOWN" to "volume_down",
             "KEY_PREVIOUSSONG" to "media_prev",
             "KEY_NEXTSONG" to "media_next",
             "KEY_PLAYPAUSE" to "media_play_pause",
             "KEY_CAMERA" to "click:left",
             "KEY_POWER" to "drawer:toggle:session"
-        ),
-        gestures = mapOf(
-            "tap" to "media_play_pause",
-            "double_tap" to "volume_mute",
-            "swipe_up" to "scroll:up:3",
-            "swipe_down" to "scroll:down:3",
-            "swipe_left" to "scroll:left:3",
-            "swipe_right" to "scroll:right:3"
         )
     ),
     RingMode(
         id = "video",
         name = "Лента и видео",
         icon = "media-playback-start-symbolic",
-        touch = "gestures",
         buttons = mapOf(
-            "KEY_VOLUMEUP" to "volume_up",
-            "KEY_VOLUMEDOWN" to "volume_down",
-            "KEY_PREVIOUSSONG" to "scroll:down:3",
-            "KEY_NEXTSONG" to "scroll:up:3",
+            "KEY_VOLUMEUP" to "scroll:up:3",
+            "KEY_VOLUMEDOWN" to "scroll:down:3",
+            "KEY_PREVIOUSSONG" to "media_prev",
+            "KEY_NEXTSONG" to "media_next",
             "KEY_PLAYPAUSE" to "media_play_pause",
             "KEY_CAMERA" to "key:KEY_BACK",
             "KEY_POWER" to "key:KEY_HOMEPAGE"
-        ),
-        gestures = mapOf(
-            "tap" to "click:left",
-            "double_tap" to "media_play_pause",
-            "hold" to "window:next",
-            "swipe_up" to "scroll:up:3",
-            "swipe_down" to "scroll:down:3"
         )
     ),
     RingMode(
         id = "nav",
         name = "Навигация",
         icon = "preferences-system-windows-symbolic",
-        touch = "gestures",
         buttons = mapOf(
             "KEY_VOLUMEUP" to "volume_up",
             "KEY_VOLUMEDOWN" to "volume_down",
@@ -171,27 +133,19 @@ fun defaultModes(): List<RingMode> = listOf(
             "KEY_PLAYPAUSE" to "key:KEY_HOMEPAGE",
             "KEY_CAMERA" to "window:close",
             "KEY_POWER" to "drawer:toggle:session"
-        ),
-        gestures = mapOf(
-            "tap" to "click:left",
-            "double_tap" to "key:KEY_BACK",
-            "hold" to "window:next"
         )
     )
 )
 
 object TomlCodec {
     fun encode(cfg: RingConfig): String = buildString {
-        appendLine("# Конфигурация миниатюрного пульта TL-X1 (ring-remote v1.0.0).")
+        appendLine("# Конфигурация 7-кнопочного пульта TL-X1 (ring-remote v1.0.0).")
         appendLine("# Общий формат для Linux, Windows и Android.")
         appendLine()
         appendLine("[settings]")
         appendLine("mode_button = ${q(cfg.settings.modeButton)}")
         appendLine("hold_ms = ${cfg.settings.holdMs}")
-        appendLine("scroll_sensitivity = ${cfg.settings.scrollSensitivity}")
         appendLine("scroll_invert = ${cfg.settings.scrollInvert}")
-        appendLine("touch_invert_x = ${cfg.settings.touchInvertX}")
-        appendLine("touch_invert_y = ${cfg.settings.touchInvertY}")
         appendLine("notify = ${cfg.settings.notify}")
         appendLine("default_mode = ${q(cfg.settings.defaultMode)}")
         appendLine()
@@ -206,27 +160,21 @@ object TomlCodec {
             appendLine("id = ${q(mode.id)}")
             appendLine("name = ${q(mode.name)}")
             appendLine("icon = ${q(mode.icon)}")
-            appendLine("touch = ${q(mode.touch)}")
             appendLine()
             appendLine("[modes.buttons]")
             mode.buttons.forEach { (k, v) -> appendLine("$k = ${q(v)}") }
-            appendLine()
-            appendLine("[modes.gestures]")
-            mode.gestures.forEach { (k, v) -> appendLine("$k = ${q(v)}") }
         }
     }
 
+    /** Декодирует config.toml, мягко игнорируя устаревшие секции и поля старых версий. */
     fun decode(raw: String): RingConfig {
         val text = raw.removePrefix("\uFEFF")
         var section = ""
         var modeButton = "KEY_NEXTSONG"
         var holdMs = 700
-        var sens = 0.04f
         var scrollInvert = false
-        var txInv = true
-        var tyInv = true
         var notify = true
-        var defaultMode = "scroll"
+        var defaultMode = "media"
 
         val keymap = defaultKeymap.toMutableMap()
         val buttons = defaultButtonLabels.toMutableMap()
@@ -234,8 +182,8 @@ object TomlCodec {
         var currentMode: MutableMode? = null
 
         text.lineSequence().forEach { lineRaw ->
-            val line = lineRaw.trim()
-            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val line = stripInlineComment(lineRaw).trim()
+            if (line.isEmpty()) return@forEach
             if (line == "[[modes]]") {
                 currentMode = MutableMode()
                 modes.add(currentMode!!)
@@ -256,46 +204,63 @@ object TomlCodec {
                 "settings" -> when (key) {
                     "mode_button" -> modeButton = value.uppercase()
                     "hold_ms" -> holdMs = value.toIntOrNull()?.coerceIn(250, 3000) ?: holdMs
-                    "scroll_sensitivity" -> sens = value.toFloatOrNull()?.coerceIn(0.001f, 0.5f) ?: sens
                     "scroll_invert" -> scrollInvert = value.equals("true", ignoreCase = true)
-                    "touch_invert_x" -> txInv = value.equals("true", ignoreCase = true)
-                    "touch_invert_y" -> tyInv = value.equals("true", ignoreCase = true)
                     "notify" -> notify = value.equals("true", ignoreCase = true)
                     "default_mode" -> defaultMode = value
                 }
-                "keymap" -> keymap[key] = value.uppercase()
+                "keymap" -> if (key in defaultKeymap) keymap[key] = value.uppercase()
                 "buttons" -> buttons[key.uppercase()] = value
                 "modes" -> currentMode?.let { m ->
                     when (key) {
                         "id" -> m.id = value
                         "name" -> m.name = value
                         "icon" -> m.icon = value
-                        "touch" -> m.touch = value
                     }
                 }
                 "modes.buttons" -> currentMode?.buttons?.set(key.uppercase(), value)
-                "modes.gestures" -> currentMode?.gestures?.set(key, value)
             }
         }
+
+        val knownKeys = defaultButtonLabels.keys + keymap.values
+        val filteredButtons = buttons.filterKeys { it in knownKeys }
 
         val parsedModes = modes.mapIndexed { idx, m ->
             RingMode(
                 id = m.id.ifBlank { "mode_${idx + 1}" },
                 name = m.name.ifBlank { "Режим ${idx + 1}" },
-                icon = m.icon.ifBlank { "input-mouse-symbolic" },
-                touch = if (m.touch in listOf("scroll", "gestures", "off")) m.touch else "gestures",
-                buttons = m.buttons.toMap(),
-                gestures = m.gestures.toMap()
+                icon = m.icon.ifBlank { "audio-headphones-symbolic" },
+                buttons = m.buttons.toMap()
             )
         }.ifEmpty { defaultModes() }
 
         val validDefault = if (parsedModes.any { it.id == defaultMode }) defaultMode else parsedModes.first().id
         return RingConfig(
-            settings = RingSettings(modeButton, holdMs, sens, scrollInvert, txInv, tyInv, notify, validDefault),
+            settings = RingSettings(modeButton, holdMs, scrollInvert, notify, validDefault),
             keymap = keymap,
-            buttons = buttons,
+            buttons = filteredButtons,
             modes = parsedModes
         )
+    }
+
+    private fun stripInlineComment(raw: String): String {
+        var inDouble = false
+        var inSingle = false
+        var escape = false
+        for (i in raw.indices) {
+            val ch = raw[i]
+            if (escape) {
+                escape = false
+                continue
+            }
+            if (ch == '\\' && inDouble) {
+                escape = true
+                continue
+            }
+            if (ch == '"' && !inSingle) inDouble = !inDouble
+            else if (ch == '\'' && !inDouble) inSingle = !inSingle
+            else if (ch == '#' && !inDouble && !inSingle) return raw.substring(0, i)
+        }
+        return raw
     }
 
     private fun q(s: String): String {
@@ -304,11 +269,35 @@ object TomlCodec {
     }
 
     private fun unq(s: String): String {
-        if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+        if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
             return s.substring(1, s.length - 1)
-                .replace("\\n", "\n")
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
+        }
+        if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            val inner = s.substring(1, s.length - 1)
+            val sb = StringBuilder(inner.length)
+            var i = 0
+            while (i < inner.length) {
+                val c = inner[i]
+                if (c == '\\' && i + 1 < inner.length) {
+                    val nxt = inner[i + 1]
+                    when (nxt) {
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        '"' -> sb.append('"')
+                        '\\' -> sb.append('\\')
+                        else -> {
+                            sb.append('\\')
+                            sb.append(nxt)
+                        }
+                    }
+                    i += 2
+                } else {
+                    sb.append(c)
+                    i += 1
+                }
+            }
+            return sb.toString()
         }
         return s
     }
@@ -316,9 +305,7 @@ object TomlCodec {
     private class MutableMode(
         var id: String = "",
         var name: String = "",
-        var icon: String = "input-mouse-symbolic",
-        var touch: String = "gestures",
-        val buttons: MutableMap<String, String> = mutableMapOf(),
-        val gestures: MutableMap<String, String> = mutableMapOf()
+        var icon: String = "audio-headphones-symbolic",
+        val buttons: MutableMap<String, String> = mutableMapOf()
     )
 }

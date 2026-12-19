@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gui.py — монохромный GUI (GTK4 + libadwaita) для миниатюрного пульта TL-X1."""
+"""gui.py — монохромный GUI (GTK4 + libadwaita) для 7-кнопочного пульта TL-X1."""
 from __future__ import annotations
 
 import shlex
@@ -129,7 +129,12 @@ def mod_ev_name(sym: str):
 
 def _is_daemon_fresh() -> bool:
     st = C.read_state()
-    return bool(st) and (time.time() - float(st.get("updated", 0)) < 5.0)
+    if not isinstance(st, dict):
+        return False
+    try:
+        return time.time() - float(st.get("updated", 0)) < 5.0
+    except (TypeError, ValueError):
+        return False
 
 
 def action_summary(raw: str, app_names=None) -> str:
@@ -291,7 +296,7 @@ def _load_installed_apps():
 def _make_icon_strip(selected_icon: str, on_pick):
     box = Gtk.FlowBox(
         selection_mode=Gtk.SelectionMode.NONE,
-        max_children_per_line=12,
+        max_children_per_line=6,
         column_spacing=4,
         row_spacing=4,
     )
@@ -433,14 +438,18 @@ class ActionPicker(Gtk.Box):
 
     def _test_action(self):
         raw = self.container.get(self.key, "none")
+        preset, param = C.parse_action(raw)
+        val = (str(param or "")).strip()
+        if preset in ("exec", "app", "url", "text") and not val:
+            self.app.set_subtitle("Сначала заполните поле команды / адреса")
+            return
         if not raw or raw == "none":
+            self.app.set_subtitle("Действие не выбрано")
             return
         if _is_daemon_fresh():
             C.send_cmd({"cmd": "run_action", "action": raw})
-            self.app.set_subtitle(f"Выполнено: {raw}")
+            self.app.set_subtitle(f"Отправлено демону: {raw}")
             return
-        preset, param = C.parse_action(raw)
-        val = (param or "").strip()
         try:
             if preset == "exec" and val:
                 subprocess.Popen(
@@ -465,6 +474,9 @@ class ActionPicker(Gtk.Box):
                         stderr=subprocess.DEVNULL,
                         start_new_session=True,
                     )
+            else:
+                self.app.set_subtitle("Для теста клавиши/скролла запустите демон ringd")
+                return
             self.app.set_subtitle(f"Запуск: {val}")
         except Exception as e:
             self.app.set_subtitle(f"Ошибка: {e}")
@@ -527,7 +539,7 @@ class ActionPicker(Gtk.Box):
         param = None
         if kind in ("scroll_amount", "workspace_num"):
             param = int(self.spin.get_value())
-        elif kind in ("command", "exec", "app", "url", "key", "text", "raw"):
+        elif kind in ("command", "app", "url", "key", "text", "raw"):
             param = self.entry.get_text()
         elif kind == "mode_id" and self.mode_dd is not None:
             idx = self.mode_dd.get_selected()
@@ -601,6 +613,9 @@ class RingApp(Adw.Application):
         self._save_src = 0
         self._sub_src = 0
         self._flash_src = 0
+        self._status_src = 0
+        self._config_error = None
+        self._backed_up_corrupt = False
         self._rebuilding = False
         self._selecting = False
         self._syncing_dd = False
@@ -714,10 +729,8 @@ class RingApp(Adw.Application):
         install_css()
         self.get_installed_apps()
 
-        try:
-            self.cfg = C.load_config()
-        except Exception:
-            self.cfg = C.default_config()
+        self.cfg, self._config_error = C.load_config_safe()
+        self._backed_up_corrupt = False
 
         dm = self.cfg["settings"].get("default_mode", "")
         self.sel_mode = next((i for i, m in enumerate(self.cfg["modes"]) if m["id"] == dm), 0)
@@ -811,7 +824,9 @@ class RingApp(Adw.Application):
             self.rebuild_sidebar(self.sel_mode)
             self.show_mode(self.sel_mode)
         self.update_status()
-        GLib.timeout_add(300, self.update_status)
+        self._status_src = GLib.timeout_add(300, self.update_status)
+        if self._config_error:
+            self.set_subtitle(f"Внимание: {self._config_error}")
 
     def _on_key_pressed(self, controller, keyval, keycode, state):
         if self.capturing is None:
@@ -824,12 +839,30 @@ class RingApp(Adw.Application):
         self.capturing.capture_release(keyval)
         return True
 
+    def _save_config_guarded(self):
+        if self._config_error and not self._backed_up_corrupt:
+            C.backup_corrupt_config()
+            self._backed_up_corrupt = True
+            self._config_error = None
+        C.save_config(self.cfg)
+
+    def _cancel_learn_if_active(self):
+        if self._learn_slot is not None:
+            self._learn_slot = None
+            C.send_cmd({"cmd": "learn_cancel"})
+
     def _on_close_request(self, *_):
+        self._cancel_learn_if_active()
+        for attr in ("_status_src", "_sub_src", "_flash_src"):
+            src = getattr(self, attr, 0)
+            if src:
+                GLib.source_remove(src)
+                setattr(self, attr, 0)
         if self._save_src:
             GLib.source_remove(self._save_src)
             self._save_src = 0
             try:
-                C.save_config(self.cfg)
+                self._save_config_guarded()
             except Exception as e:
                 print(f"ошибка сохранения при закрытии: {e}", file=sys.stderr)
         return False
@@ -903,7 +936,7 @@ class RingApp(Adw.Application):
 
         self._mode_rows = {}
         for m in self.cfg["modes"]:
-            r = self._make_nav_row(m.get("icon", "input-mouse-symbolic"), m.get("name", ""), "mode", m["id"])
+            r = self._make_nav_row(m.get("icon", "audio-headphones-symbolic"), m.get("name", ""), "mode", m["id"])
             self.sidebar.append(r)
             self._mode_rows[m["id"]] = r
 
@@ -946,7 +979,7 @@ class RingApp(Adw.Application):
 
     def _set_page(self, widget):
         self.stop_capture()
-        self._learn_slot = None
+        self._cancel_learn_if_active()
         old = self.content.get_first_child()
         while old is not None:
             self.content.remove(old)
@@ -997,7 +1030,7 @@ class RingApp(Adw.Application):
                 self._mode_rows[mode["id"]]._img.set_from_icon_name(ic)
             self.schedule_save()
 
-        icon_strip, _ = _make_icon_strip(mode.get("icon", "input-mouse-symbolic"), on_icon_pick)
+        icon_strip, _ = _make_icon_strip(mode.get("icon", "audio-headphones-symbolic"), on_icon_pick)
         ir = Adw.ActionRow(title="Иконка (ч/б)")
         ir.add_suffix(icon_strip)
         g_mode.add(ir)
@@ -1008,12 +1041,6 @@ class RingApp(Adw.Application):
         act_btn.connect("clicked", lambda *_: self._activate_mode(mode["id"], mode["name"]))
         act_row.add_suffix(act_btn)
         g_mode.add(act_row)
-
-        touch_ids = [t[0] for t in C.TOUCH_MODES]
-        touch_row = Adw.ComboRow(title="Поведение поверхности")
-        touch_row.set_model(Gtk.StringList.new([t[1] for t in C.TOUCH_MODES]))
-        touch_row.set_selected(touch_ids.index(mode["touch"]) if mode.get("touch") in touch_ids else 1)
-        g_mode.add(touch_row)
         page.append(g_mode)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -1073,10 +1100,10 @@ class RingApp(Adw.Application):
         card.append(Gtk.Separator())
 
         info_bar = Gtk.Box(spacing=8)
-        self._slot_title = Gtk.Label(xalign=0, hexpand=True)
+        self._slot_title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self._learn_btn = Gtk.Button(
             label="Определить кнопку с пульта",
-            tooltip_text="Нажми физическую кнопку на кольце, чтобы привязать её код к этой кнопке",
+            tooltip_text="Нажмите физическую кнопку на пульте TL-X1, чтобы привязать её код к этой кнопке",
         )
         self._learn_btn.connect("clicked", lambda *_: self._start_learn())
         info_bar.append(self._slot_title)
@@ -1087,33 +1114,6 @@ class RingApp(Adw.Application):
         card.append(self._slot_picker_holder)
         page.append(card)
         self._select_slot("up")
-
-        g_gest = Adw.PreferencesGroup(title="Свайпы и касания")
-
-        def update_gest_desc():
-            tm = mode.get("touch")
-            if tm == "scroll":
-                g_gest.set_description("Режим «Скролл»: свайпы крутят колесо; тап/двойной тап — как задано ниже")
-            elif tm == "off":
-                g_gest.set_description("Сенсорная поверхность выключена")
-            else:
-                g_gest.set_description("Назначение жестов поверхности")
-
-        def on_touch(row, _):
-            sel = row.get_selected()
-            if 0 <= sel < len(touch_ids):
-                mode["touch"] = touch_ids[sel]
-                update_gest_desc()
-                self.schedule_save()
-
-        touch_row.connect("notify::selected", on_touch)
-        update_gest_desc()
-
-        for gkey, glabel in C.GESTURES:
-            row = Adw.ActionRow(title=glabel, subtitle=gkey)
-            row.add_suffix(ActionPicker(self, mode["gestures"], gkey, mode["gestures"].get(gkey, "none")))
-            g_gest.add(row)
-        page.append(g_gest)
 
         g_mgmt = Adw.PreferencesGroup(title="Управление режимом")
         ar = Adw.ActionRow(title="Порядок и копирование")
@@ -1145,7 +1145,7 @@ class RingApp(Adw.Application):
 
     def _select_slot(self, slot: str):
         self.stop_capture()
-        self._learn_slot = None
+        self._cancel_learn_if_active()
         self._dpad_slot = slot
         self._dpad_loading = True
         for s, c in self._dpad_cells.items():
@@ -1159,6 +1159,7 @@ class RingApp(Adw.Application):
 
         ev_key = self.cfg["keymap"][slot]
         lbl = self._dpad_cells[slot]["label"]
+        self._dpad_cells[slot]["btn"].set_tooltip_text(f"{lbl} ({ev_key})")
         self._slot_title.set_text(f"Кнопка: {lbl}  [{ev_key}]")
         self._learn_btn.set_label("Определить кнопку с пульта")
 
@@ -1180,11 +1181,16 @@ class RingApp(Adw.Application):
     def _start_learn(self):
         if not self._dpad_slot:
             return
+        if self._learn_slot is not None:
+            self._cancel_learn_if_active()
+            self._learn_btn.set_label("Определить кнопку с пульта")
+            self.set_subtitle("Определение кнопки отменено")
+            return
         if not _is_daemon_fresh():
-            self.set_subtitle("Сначала запусти демон (Настройки -> Автозапуск вкл.)")
+            self.set_subtitle("Сначала запустите демон (Настройки -> Автозапуск вкл.)")
             return
         self._learn_slot = self._dpad_slot
-        self._learn_btn.set_label("Нажми кнопку на кольце...")
+        self._learn_btn.set_label("Отмена (нажмите на пульте...)")
         C.send_cmd({"cmd": "learn_once"})
 
     def _all_pickers(self):
@@ -1430,25 +1436,10 @@ class RingApp(Adw.Application):
         g1.add(d_row)
         page.append(g1)
 
-        g2 = Adw.PreferencesGroup(title="Скролл и оси сенсора TL-X1")
-        s_row = Adw.SpinRow.new_with_range(0.001, 0.5, 0.001)
-        s_row.set_digits(3)
-        s_row.set_title("Чувствительность")
-        s_row.set_value(float(s.get("scroll_sensitivity", 0.04)))
-        s_row.connect("notify::value", lambda r, _: (s.__setitem__("scroll_sensitivity", round(float(r.get_value()), 4)), self.schedule_save()))
-        g2.add(s_row)
-
-        i_row = Adw.SwitchRow(title="Инвертировать скролл", active=bool(s.get("scroll_invert", False)))
+        g2 = Adw.PreferencesGroup(title="Прокрутка (для кнопок со скроллом)")
+        i_row = Adw.SwitchRow(title="Инвертировать прокрутку", active=bool(s.get("scroll_invert", False)))
         i_row.connect("notify::active", lambda r, _: (s.__setitem__("scroll_invert", bool(r.get_active())), self.schedule_save()))
         g2.add(i_row)
-
-        ix_row = Adw.SwitchRow(title="Инверсия оси X (для свайпов влево/вправо)", active=bool(s.get("touch_invert_x", True)))
-        ix_row.connect("notify::active", lambda r, _: (s.__setitem__("touch_invert_x", bool(r.get_active())), self.schedule_save()))
-        g2.add(ix_row)
-
-        iy_row = Adw.SwitchRow(title="Инверсия оси Y (для свайпов вверх/вниз)", active=bool(s.get("touch_invert_y", True)))
-        iy_row.connect("notify::active", lambda r, _: (s.__setitem__("touch_invert_y", bool(r.get_active())), self.schedule_save()))
-        g2.add(iy_row)
 
         f_row = Adw.SwitchRow(title="Листать активное окно (Hyprland)", active=bool(s.get("scroll_focused", False)))
         f_row.connect("notify::active", lambda r, _: (s.__setitem__("scroll_focused", bool(r.get_active())), self.schedule_save()))
@@ -1506,15 +1497,28 @@ class RingApp(Adw.Application):
         dlg.present()
 
     def _svc(self, *args):
-        try:
-            subprocess.Popen(
-                ["systemctl", "--user", *args, "ring-remote.service"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            self.set_subtitle("Команда службе отправлена")
-        except Exception as e:
-            self.set_subtitle(f"Ошибка: {e}")
+        import threading
+
+        def worker():
+            try:
+                r = subprocess.run(
+                    ["systemctl", "--user", *args, "ring-remote.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+                if r.returncode == 0:
+                    msg = "Служба ring-remote.service обновлена"
+                else:
+                    err = (r.stderr or r.stdout or f"код {r.returncode}").strip().splitlines()[0]
+                    msg = f"Ошибка службы: {err[:60]}"
+            except FileNotFoundError:
+                msg = "systemctl не найден в системе"
+            except Exception as e:
+                msg = f"Ошибка службы: {e}"
+            GLib.idle_add(self.set_subtitle, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def open_new_mode_dialog(self):
         dlg = Gtk.Window(
@@ -1621,18 +1625,22 @@ class RingApp(Adw.Application):
         self.schedule_save()
 
     def reload_from_disk(self):
+        had_unsaved = bool(self._save_src)
         if self._save_src:
             GLib.source_remove(self._save_src)
             self._save_src = 0
+        prev_id = self.cfg["modes"][self.sel_mode]["id"] if self.cfg and self.cfg["modes"] else ""
         try:
             self.cfg = C.load_config()
-            self.sel_mode = 0
-            self.rebuild_sidebar(0)
-            self.show_mode(0)
+            self._config_error = None
+            idx = next((i for i, m in enumerate(self.cfg["modes"]) if m["id"] == prev_id), 0)
+            self.sel_mode = idx
+            self.rebuild_sidebar(idx)
+            self.show_mode(idx)
             C.send_cmd({"cmd": "reload"})
-            self.set_subtitle("Конфиг перечитан")
+            self.set_subtitle("Конфиг перечитан" + (" (несохранённые правки сброшены)" if had_unsaved else ""))
         except Exception as e:
-            self.set_subtitle(f"Ошибка: {e}")
+            self.set_subtitle(f"Ошибка чтения конфига: {e}")
 
     def schedule_save(self):
         if self._save_src:
@@ -1642,7 +1650,7 @@ class RingApp(Adw.Application):
     def _do_save(self):
         self._save_src = 0
         try:
-            C.save_config(self.cfg)
+            self._save_config_guarded()
             self.set_subtitle("Сохранено " + time.strftime("%H:%M:%S"))
         except Exception as e:
             self.set_subtitle(f"Ошибка сохранения: {e}")
@@ -1675,9 +1683,15 @@ class RingApp(Adw.Application):
 
     def update_status(self):
         st = C.read_state()
-        fresh = bool(st) and (time.time() - float(st.get("updated", 0)) < 5.0)
+        try:
+            fresh = isinstance(st, dict) and (time.time() - float(st.get("updated", 0)) < 5.0)
+        except (TypeError, ValueError):
+            fresh = False
         if not fresh:
-            self.status_label.set_text("○ Демон не запущен — Настройки -> Автозапуск вкл.")
+            msg = "○ Демон не запущен — Настройки -> Автозапуск вкл."
+            if self._config_error:
+                msg = f"○ {self._config_error} (сделаем .bak при сохранении)"
+            self.status_label.set_text(msg)
             return True
 
         mid = st.get("mode_id") or ""
@@ -1686,8 +1700,11 @@ class RingApp(Adw.Application):
             self._sync_header_dd()
             self._refresh_active_dots()
 
-        if not st.get("connected"):
-            self.status_label.set_text("◌ Демон в фоне, кольцо TL-X1 спит (нажми кнопку на кольце)")
+        err = st.get("error") or ""
+        if err:
+            self.status_label.set_text(f"○ Ошибка демона: {err}")
+        elif not st.get("connected"):
+            self.status_label.set_text("◌ Демон в фоне, пульт TL-X1 спит (нажмите кнопку на пульте)")
         else:
             dev_info = ", ".join(st.get("devices") or [])
             txt = f"● Подключено ({dev_info}) | режим: {st.get('mode_name', '')}"
@@ -1702,20 +1719,34 @@ class RingApp(Adw.Application):
             slot = self._learn_slot
             self._learn_slot = None
             old_key = self.cfg["keymap"][slot]
+            dup_slot = next((s for s, k in self.cfg["keymap"].items() if s != slot and k == new_key), None)
             self.cfg["keymap"][slot] = new_key
             if slot in self._dpad_cells:
                 self.cfg["buttons"].setdefault(new_key, self._dpad_cells[slot]["label"])
             for m in self.cfg["modes"]:
                 if new_key not in m["buttons"] or m["buttons"][new_key] == "none":
                     m["buttons"][new_key] = m["buttons"].get(old_key, "none")
-            C.save_config(self.cfg)
+            if self._save_src:
+                GLib.source_remove(self._save_src)
+                self._save_src = 0
+            try:
+                self._save_config_guarded()
+            except Exception as e:
+                self.set_subtitle(f"Ошибка сохранения: {e}")
             if slot in self._dpad_cells:
                 self._select_slot(slot)
-            self.set_subtitle(f"Кнопка привязана к {new_key}")
+                self._dpad_cells[slot]["summary"].set_text(
+                    action_summary(self._dpad_mode["buttons"].get(new_key, "none"), self._app_names)
+                )
+            if dup_slot:
+                self.set_subtitle(f"Привязано к {new_key} (совпадает со слотом {dup_slot})")
+            else:
+                self.set_subtitle(f"Кнопка привязана к {new_key}")
         elif self._learn_slot and not st.get("learning"):
             self._learn_slot = None
             if self._learn_btn is not None:
                 self._learn_btn.set_label("Определить кнопку с пульта")
+            self.set_subtitle("Ожидание кнопки завершено")
         elif not self._flash_inited:
             self._last_learned_seq = lseq
 
