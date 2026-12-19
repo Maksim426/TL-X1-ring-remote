@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="${1:-1.0.0}"
+OUT_DIR="${2:-$SRC_DIR/dist}"
+PKG_NAME="tl-x1-ring-remote"
+BUILD_ROOT="$OUT_DIR/${PKG_NAME}_${VERSION}_all"
+
+rm -rf "$BUILD_ROOT"
+mkdir -p \
+  "$BUILD_ROOT/DEBIAN" \
+  "$BUILD_ROOT/usr/share/ring-remote" \
+  "$BUILD_ROOT/usr/bin" \
+  "$BUILD_ROOT/usr/share/applications" \
+  "$BUILD_ROOT/usr/lib/systemd/user" \
+  "$BUILD_ROOT/usr/lib/udev/rules.d"
+
+install -m 644 "$SRC_DIR/config.py" "$BUILD_ROOT/usr/share/ring-remote/config.py"
+install -m 755 "$SRC_DIR/ringd.py" "$BUILD_ROOT/usr/share/ring-remote/ringd.py"
+install -m 755 "$SRC_DIR/gui.py" "$BUILD_ROOT/usr/share/ring-remote/gui.py"
+
+cat > "$BUILD_ROOT/usr/bin/ring-remote" << 'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 /usr/share/ring-remote/gui.py "$@"
+EOF
+chmod 755 "$BUILD_ROOT/usr/bin/ring-remote"
+
+cat > "$BUILD_ROOT/usr/bin/ringd" << 'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 /usr/share/ring-remote/ringd.py "$@"
+EOF
+chmod 755 "$BUILD_ROOT/usr/bin/ringd"
+
+cat > "$BUILD_ROOT/usr/lib/systemd/user/ring-remote.service" << 'EOF'
+[Unit]
+Description=TL-X1 Ring Remote daemon (ringd)
+After=graphical-session.target bluetooth.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/share/ring-remote/ringd.py
+Restart=on-failure
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+EOF
+
+install -m 644 "$SRC_DIR/packaging/99-ring-remote.rules" "$BUILD_ROOT/usr/lib/udev/rules.d/99-ring-remote.rules"
+install -m 644 "$SRC_DIR/packaging/io.github.ringremote.RingRemote.desktop" "$BUILD_ROOT/usr/share/applications/io.github.ringremote.RingRemote.desktop"
+
+cat > "$BUILD_ROOT/DEBIAN/control" << EOF
+Package: ${PKG_NAME}
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.11), python3-evdev, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Recommends: wireplumber | pulseaudio-utils, brightnessctl, wtype | xdotool, libnotify-bin, xdg-utils
+Maintainer: TL-X1 Ring Remote Contributors
+Description: Управление миниатюрным Bluetooth-пультом TL-X1
+ Перехватывает HID-интерфейсы пульта-кольца TL-X1, распознаёт нажатия,
+ удержания, свайпы и тапы и переназначает их через виртуальные устройства uinput.
+ Поддерживает Hyprland/Caelestia и другие рабочие столы Linux.
+EOF
+
+cat > "$BUILD_ROOT/DEBIAN/postinst" << 'EOF'
+#!/usr/bin/env bash
+set -e
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules || true
+  udevadm trigger --subsystem-match=input || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+echo "TL-X1 Ring Remote установлен."
+echo "Добавьте пользователя в группу input: sudo usermod -aG input \$USER"
+echo "Включите демон: systemctl --user enable --now ring-remote.service"
+exit 0
+EOF
+chmod 755 "$BUILD_ROOT/DEBIAN/postinst"
+
+mkdir -p "$OUT_DIR"
+dpkg-deb --build --root-owner-group "$BUILD_ROOT" "$OUT_DIR/${PKG_NAME}_${VERSION}_all.deb"
+rm -rf "$BUILD_ROOT"
+
+# Портативный архив для любого дистрибутива (Arch, Fedora, NixOS и т.д.)
+tar -czf "$OUT_DIR/${PKG_NAME}-${VERSION}-linux.tar.gz" \
+  -C "$SRC_DIR/.." \
+  --exclude="linux/dist" \
+  --exclude="linux/__pycache__" \
+  linux
+
+echo "Собраны пакеты:"
+ls -lh "$OUT_DIR"

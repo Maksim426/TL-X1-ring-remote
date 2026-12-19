@@ -1,0 +1,343 @@
+"""win_input.py — нативный ввод и низкоуровневый перехват клавиш для Windows (Win32 API)."""
+from __future__ import annotations
+
+import ctypes
+import sys
+import threading
+import time
+from ctypes import wintypes
+
+IS_WINDOWS = sys.platform == "win32"
+TLX1_MAGIC = 0x544C5831  # 'TLX1' — метка для пропуска наших собственных синтетических нажатий
+
+# Таблица соответствия имён Linux EV_KEY -> Windows Virtual-Key (VK_*)
+KEY_TO_VK: dict[str, int] = {
+    "KEY_VOLUMEUP": 0xAF,
+    "KEY_VOLUMEDOWN": 0xAE,
+    "KEY_MUTE": 0xAD,
+    "KEY_NEXTSONG": 0xB0,
+    "KEY_PREVIOUSSONG": 0xB1,
+    "KEY_STOPCD": 0xB2,
+    "KEY_PLAYPAUSE": 0xB3,
+    "KEY_HOMEPAGE": 0xAC,
+    "KEY_BACK": 0xA6,
+    "KEY_FORWARD": 0xA7,
+    "KEY_WWW": 0xAC,
+    "KEY_MENU": 0x5D,
+    "KEY_POWER": 0x5F,     # VK_SLEEP (fallback)
+    "KEY_CAMERA": 0xB4,    # VK_LAUNCH_MAIL (mapped only when intercepted)
+    "KEY_ENTER": 0x0D,
+    "KEY_KPENTER": 0x0D,
+    "KEY_ESC": 0x1B,
+    "KEY_SPACE": 0x20,
+    "KEY_TAB": 0x09,
+    "KEY_BACKSPACE": 0x08,
+    "KEY_DELETE": 0x2E,
+    "KEY_INSERT": 0x2D,
+    "KEY_HOME": 0x24,
+    "KEY_END": 0x23,
+    "KEY_PAGEUP": 0x21,
+    "KEY_PAGEDOWN": 0x22,
+    "KEY_LEFT": 0x25,
+    "KEY_UP": 0x26,
+    "KEY_RIGHT": 0x27,
+    "KEY_DOWN": 0x28,
+    "KEY_LEFTCTRL": 0xA2,
+    "KEY_RIGHTCTRL": 0xA3,
+    "KEY_LEFTSHIFT": 0xA0,
+    "KEY_RIGHTSHIFT": 0xA1,
+    "KEY_LEFTALT": 0xA4,
+    "KEY_RIGHTALT": 0xA5,
+    "KEY_LEFTMETA": 0x5B,
+    "KEY_RIGHTMETA": 0x5C,
+    "KEY_CAPSLOCK": 0x14,
+    "KEY_SYSRQ": 0x2C,
+    "KEY_MINUS": 0xBD,
+    "KEY_EQUAL": 0xBB,
+    "KEY_LEFTBRACE": 0xDB,
+    "KEY_RIGHTBRACE": 0xDD,
+    "KEY_BACKSLASH": 0xDC,
+    "KEY_SEMICOLON": 0xBA,
+    "KEY_APOSTROPHE": 0xDE,
+    "KEY_GRAVE": 0xC0,
+    "KEY_COMMA": 0xBC,
+    "KEY_DOT": 0xBE,
+    "KEY_SLASH": 0xBF,
+    "KEY_ZOOMIN": 0xFB,
+    "KEY_ZOOMOUT": 0xFA,
+}
+for _c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+    KEY_TO_VK[f"KEY_{_c}"] = ord(_c)
+for _d in range(10):
+    KEY_TO_VK[f"KEY_{_d}"] = 0x30 + _d
+for _f in range(1, 13):
+    KEY_TO_VK[f"KEY_F{_f}"] = 0x6F + _f
+
+VK_TO_KEY: dict[int, str] = {}
+for _k, _v in KEY_TO_VK.items():
+    VK_TO_KEY.setdefault(_v, _k)
+# Уточняем обратное сопоставление для общих клавиш
+VK_TO_KEY[0x0D] = "KEY_ENTER"
+VK_TO_KEY[0x10] = "KEY_LEFTSHIFT"
+VK_TO_KEY[0x11] = "KEY_LEFTCTRL"
+VK_TO_KEY[0x12] = "KEY_LEFTALT"
+VK_TO_KEY[0xAF] = "KEY_VOLUMEUP"
+VK_TO_KEY[0xAE] = "KEY_VOLUMEDOWN"
+VK_TO_KEY[0xAD] = "KEY_MUTE"
+VK_TO_KEY[0xB0] = "KEY_NEXTSONG"
+VK_TO_KEY[0xB1] = "KEY_PREVIOUSSONG"
+VK_TO_KEY[0xB2] = "KEY_STOPCD"
+VK_TO_KEY[0xB3] = "KEY_PLAYPAUSE"
+
+if IS_WINDOWS:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    ULONG_PTR = ctypes.c_size_t
+    INPUT_MOUSE = 0
+    INPUT_KEYBOARD = 1
+
+    KEYEVENTF_EXTENDEDKEY = 0x0001
+    KEYEVENTF_KEYUP = 0x0002
+    KEYEVENTF_UNICODE = 0x0004
+
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    MOUSEEVENTF_RIGHTDOWN = 0x0008
+    MOUSEEVENTF_RIGHTUP = 0x0010
+    MOUSEEVENTF_MIDDLEDOWN = 0x0020
+    MOUSEEVENTF_MIDDLEUP = 0x0040
+    MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_HWHEEL = 0x01000
+    WHEEL_DELTA = 120
+
+    WH_KEYBOARD_LL = 13
+    WM_KEYDOWN = 0x0100
+    WM_KEYUP = 0x0101
+    WM_SYSKEYDOWN = 0x0104
+    WM_SYSKEYUP = 0x0105
+    WM_QUIT = 0x0012
+
+    EXTENDED_VKS = frozenset({
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
+        0x5B, 0x5C, 0x5D, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+    })
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("mi", MOUSEINPUT),
+            ("ki", KEYBDINPUT),
+            ("hi", HARDWAREINPUT),
+        ]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("vkCode", wintypes.DWORD),
+            ("scanCode", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    user32.CallNextHookEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+    user32.SetWindowsHookExW.restype = wintypes.HANDLE
+    user32.UnhookWindowsHookEx.argtypes = [wintypes.HANDLE]
+    user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+
+
+def _send_inputs(items: list):
+    if not IS_WINDOWS or not items:
+        return
+    arr = (INPUT * len(items))(*items)
+    user32.SendInput(len(items), arr, ctypes.sizeof(INPUT))
+
+
+def send_key_combo(key_names: list[str], hold_s: float = 0.03):
+    """Отправляет клавишу или сочетание клавиш (например ['KEY_LEFTCTRL', 'KEY_C'])."""
+    vks = [KEY_TO_VK[k.strip().upper()] for k in key_names if k.strip().upper() in KEY_TO_VK]
+    if not vks or not IS_WINDOWS:
+        return
+    downs = []
+    for vk in vks:
+        flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+        downs.append(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, flags, 0, TLX1_MAGIC))))
+    _send_inputs(downs)
+    time.sleep(max(0.01, hold_s))
+    ups = []
+    for vk in reversed(vks):
+        flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        ups.append(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, flags, 0, TLX1_MAGIC))))
+    _send_inputs(ups)
+
+
+def send_text(text: str):
+    """Вводит Unicode-строку через SendInput (работает с кириллицей и латиницей)."""
+    if not text or not IS_WINDOWS:
+        return
+    items = []
+    for ch in text:
+        code = ord(ch)
+        if code <= 0xFFFF:
+            items.append(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(0, code, KEYEVENTF_UNICODE, 0, TLX1_MAGIC))))
+            items.append(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, TLX1_MAGIC))))
+    _send_inputs(items)
+
+
+def send_click(button: str = "left"):
+    if not IS_WINDOWS:
+        return
+    pair = {
+        "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }.get(button, (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
+    items = [
+        INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, 0, pair[0], 0, TLX1_MAGIC))),
+        INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, 0, pair[1], 0, TLX1_MAGIC))),
+    ]
+    _send_inputs(items)
+
+
+def send_scroll(direction: str, amount: int = 3, invert: bool = False):
+    if not IS_WINDOWS:
+        return
+    n = max(1, int(amount))
+    sign = -1 if invert else 1
+    if direction in ("up", "down"):
+        delta = (1 if direction == "up" else -1) * sign * n * WHEEL_DELTA
+        flag = MOUSEEVENTF_WHEEL
+    else:
+        delta = (1 if direction == "right" else -1) * sign * n * WHEEL_DELTA
+        flag = MOUSEEVENTF_HWHEEL
+    item = INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, ctypes.c_uint32(delta).value, flag, 0, TLX1_MAGIC)))
+    _send_inputs([item])
+
+
+def detect_tlx1_devices() -> list[str]:
+    """Ищет подключённые HID-интерфейсы TL-X1 (через hidapi, если доступен)."""
+    found: list[str] = []
+    try:
+        import hid  # type: ignore
+
+        for dev in hid.enumerate():
+            prod = str(dev.get("product_string") or "")
+            if "TL-X1" in prod.upper():
+                label = prod.strip()
+                if label not in found:
+                    found.append(label)
+    except Exception:
+        pass
+    return found
+
+
+def set_windows_autostart(enable: bool, exe_path: str | None = None) -> bool:
+    """Включает или выключает автозапуск в HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."""
+    if not IS_WINDOWS:
+        return False
+    import winreg  # type: ignore
+
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    value_name = "TL-X1-RingRemote"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enable:
+                target = exe_path or (f'"{sys.executable}"' if getattr(sys, "frozen", False) else f'"{sys.executable}" "{sys.argv[0]}" --tray')
+                winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, target)
+            else:
+                try:
+                    winreg.DeleteValue(key, value_name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+class KeyboardHook:
+    """Низкоуровневый WH_KEYBOARD_LL хук для перехвата кнопок TL-X1 без прав администратора."""
+
+    def __init__(self, on_key_event):
+        self.on_key_event = on_key_event
+        self._thread: threading.Thread | None = None
+        self._thread_id = 0
+        self._hook = None
+        self._proc = None
+        self._running = False
+
+    def start(self):
+        if not IS_WINDOWS or self._running:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._running = False
+        if IS_WINDOWS and self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+        if self._thread:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+
+    def _loop(self):
+        self._thread_id = kernel32.GetCurrentThreadId()
+
+        def callback(nCode, wParam, lParam):
+            if nCode >= 0:
+                info = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                if info.dwExtraInfo != TLX1_MAGIC:
+                    is_down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                    is_up = wParam in (WM_KEYUP, WM_SYSKEYUP)
+                    if is_down or is_up:
+                        kname = VK_TO_KEY.get(int(info.vkCode), f"VK_{int(info.vkCode):02X}")
+                        try:
+                            swallow = bool(self.on_key_event(kname, is_down))
+                        except Exception:
+                            swallow = False
+                        if swallow:
+                            return 1
+            return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
+
+        self._proc = HOOKPROC(callback)
+        self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0)
+        msg = wintypes.MSG()
+        while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        if self._hook:
+            user32.UnhookWindowsHookEx(self._hook)
+            self._hook = None

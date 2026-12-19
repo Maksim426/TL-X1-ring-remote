@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TL-X1 Пульт</string>
+    <string name="accessibility_label">Управление миниатюрным пультом TL-X1</string>
+    <string name="accessibility_description">Перехватывает нажатия Bluetooth-пульта TL-X1, переключает режимы и выполняет жесты скролла, медиа, громкости и навигации.</string>
+</resources>

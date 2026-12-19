@@ -1,0 +1,26 @@
+name: Build Linux Package
+
+on:
+  push:
+    branches: [main, master]
+    paths: ["linux/**", ".github/workflows/build-linux.yml"]
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate & build Linux packages
+        working-directory: linux
+        run: |
+          python -m py_compile config.py ringd.py gui.py
+          chmod +x build-deb.sh install.sh uninstall.sh ring-remote
+          ./build-deb.sh 1.0.0 "$PWD/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tl-x1-ring-remote-linux
+          path: linux/dist/*

@@ -1,0 +1,2 @@
+-keep class io.github.ringremote.tlx1.model.** { *; }
+-keep class io.github.ringremote.tlx1.service.** { *; }

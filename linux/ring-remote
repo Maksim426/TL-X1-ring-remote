@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$HOME/.local/share/ring-remote"
+if [[ -f "$APP_DIR/gui.py" ]]; then
+  exec python3 "$APP_DIR/gui.py" "$@"
+elif [[ -f "$SCRIPT_DIR/gui.py" ]]; then
+  exec python3 "$SCRIPT_DIR/gui.py" "$@"
+else
+  echo "Ошибка: gui.py не найден" >&2
+  exit 1
+fi

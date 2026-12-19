@@ -1,0 +1,38 @@
+# Node / Web preview
+node_modules/
+dist/
+.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+linux/dist/
+windows/build/
+windows/dist/
+*.spec
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/dist/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Env & secrets (never commit!)
+.env
+.env.local
+.env.*.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,462 @@
+package io.github.ringremote.tlx1.ui
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.ringremote.tlx1.data.ConfigRepository
+import io.github.ringremote.tlx1.model.RingMode
+import io.github.ringremote.tlx1.model.actionPresets
+import io.github.ringremote.tlx1.model.actionSummary
+import io.github.ringremote.tlx1.model.gestureLabels
+import io.github.ringremote.tlx1.model.physicalSlots
+import io.github.ringremote.tlx1.service.DeviceStatus
+
+@Composable
+fun RingRemoteScreen(
+    deviceStatus: DeviceStatus,
+    onRequestBtPermission: () -> Unit,
+    onExportToml: () -> Unit,
+    onImportToml: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val context = LocalContext.current
+    val cfg by ConfigRepository.configFlow.collectAsState()
+    val activeModeId by ConfigRepository.activeModeId.collectAsState()
+    val lastEvent by ConfigRepository.lastEvent.collectAsState()
+
+    var selectedModeIdx by remember(cfg.modes.size) { mutableStateOf(0) }
+    var selectedSlot by remember { mutableStateOf("up") }
+    var tabIndex by remember { mutableStateOf(0) }
+
+    val safeIdx = selectedModeIdx.coerceIn(0, (cfg.modes.size - 1).coerceAtLeast(0))
+    val mode = cfg.modes[safeIdx]
+
+    Scaffold(
+        containerColor = RingBg
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Заголовок и статус пульта TL-X1
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("TL-X1 Пульт", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = RingText)
+                Text(
+                    "Управление миниатюрным Bluetooth-пультом TL-X1",
+                    fontSize = 13.sp,
+                    color = RingMuted
+                )
+            }
+
+            // Карточка состояния
+            Surface(
+                color = RingSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, RingBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val btText = when {
+                        !deviceStatus.bluetoothPermissionGranted -> "Нужно разрешение Bluetooth"
+                        deviceStatus.pairedTlx1Devices.isEmpty() -> "TL-X1 не найден среди сопряжённых"
+                        else -> "Сопряжено: ${deviceStatus.pairedTlx1Devices.joinToString(", ")}"
+                    }
+                    Text(btText, fontSize = 13.sp, color = RingText)
+                    Text(
+                        if (deviceStatus.accessibilityEnabled) "Служба перехвата: активна"
+                        else "Служба перехвата: выключена",
+                        fontSize = 13.sp,
+                        color = RingMuted
+                    )
+                    if (lastEvent.isNotBlank()) {
+                        Text("Последнее событие: $lastEvent", fontSize = 12.sp, color = RingMuted)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!deviceStatus.accessibilityEnabled) {
+                            Button(
+                                onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = RingText, contentColor = RingBg)
+                            ) {
+                                Text("Включить службу")
+                            }
+                        }
+                        if (!deviceStatus.bluetoothPermissionGranted) {
+                            OutlinedButton(onClick = onRequestBtPermission) {
+                                Text("Разрешить BT")
+                            }
+                        }
+                        TextButton(onClick = onRefreshStatus) {
+                            Text("Обновить")
+                        }
+                    }
+                }
+            }
+
+            // Переключатель вкладок
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("Кнопки", "Жесты", "Настройки").forEachIndexed { idx, title ->
+                    val selected = tabIndex == idx
+                    Surface(
+                        color = if (selected) RingText else RingSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, RingBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { tabIndex = idx }
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) RingBg else RingText
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Выбор режима
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                cfg.modes.forEachIndexed { idx, m ->
+                    val selected = idx == safeIdx
+                    val isActive = m.id == activeModeId
+                    Surface(
+                        color = if (selected) RingSurfaceAlt else RingSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isActive) RingText else RingBorder),
+                        modifier = Modifier.clickable { selectedModeIdx = idx }
+                    ) {
+                        Text(
+                            if (isActive) "● ${m.name}" else m.name,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            fontSize = 13.sp,
+                            color = RingText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (tabIndex == 0) {
+                // Схема 7 кнопок пульта TL-X1
+                Surface(
+                    color = RingSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, RingBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Spacer(modifier = Modifier.size(82.dp))
+                            PadButton(mode, cfg.keymap["up"] ?: "KEY_VOLUMEUP", "▲", selectedSlot == "up") { selectedSlot = "up" }
+                            Spacer(modifier = Modifier.size(82.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            PadButton(mode, cfg.keymap["left"] ?: "KEY_PREVIOUSSONG", "◄", selectedSlot == "left") { selectedSlot = "left" }
+                            PadButton(mode, cfg.keymap["center"] ?: "KEY_PLAYPAUSE", "●", selectedSlot == "center") { selectedSlot = "center" }
+                            PadButton(mode, cfg.keymap["right"] ?: "KEY_NEXTSONG", "►", selectedSlot == "right") { selectedSlot = "right" }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Spacer(modifier = Modifier.size(82.dp))
+                            PadButton(mode, cfg.keymap["down"] ?: "KEY_VOLUMEDOWN", "▼", selectedSlot == "down") { selectedSlot = "down" }
+                            Spacer(modifier = Modifier.size(82.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                            PadButton(mode, cfg.keymap["power"] ?: "KEY_POWER", "PWR", selectedSlot == "power", pill = true) { selectedSlot = "power" }
+                            PadButton(mode, cfg.keymap["camera"] ?: "KEY_CAMERA", "CAM", selectedSlot == "camera", pill = true) { selectedSlot = "camera" }
+                        }
+
+                        HorizontalDivider(color = RingBorder, modifier = Modifier.padding(vertical = 4.dp))
+
+                        val evKey = cfg.keymap[selectedSlot] ?: "KEY_VOLUMEUP"
+                        val slotTitle = physicalSlots.firstOrNull { it.slot == selectedSlot }?.label ?: selectedSlot
+                        val currentAction = mode.buttons[evKey] ?: "none"
+
+                        Text(
+                            "Кнопка: $slotTitle ($evKey)",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RingText,
+                            modifier = Modifier.align(Alignment.Start)
+                        )
+
+                        ActionDropdown(
+                            selectedRaw = currentAction,
+                            onSelect = { newRaw ->
+                                val updatedBtns = mode.buttons.toMutableMap().apply { put(evKey, newRaw) }
+                                val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(buttons = updatedBtns)) }
+                                ConfigRepository.save(context, cfg.copy(modes = updatedModes))
+                            }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { ConfigRepository.setActiveMode(context, mode.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = RingText, contentColor = RingBg),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Активировать режим")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    ConfigRepository.startLearning { learnedKey ->
+                                        val updatedKm = cfg.keymap.toMutableMap().apply { put(selectedSlot, learnedKey) }
+                                        ConfigRepository.save(context, cfg.copy(keymap = updatedKm))
+                                    }
+                                }
+                            ) {
+                                Text("С пульта")
+                            }
+                        }
+                    }
+                }
+            } else if (tabIndex == 1) {
+                Surface(
+                    color = RingSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, RingBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Свайпы и касания", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = RingText)
+                        gestureLabels.forEach { (gkey, glabel) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("$glabel ($gkey)", fontSize = 13.sp, color = RingMuted)
+                                ActionDropdown(
+                                    selectedRaw = mode.gestures[gkey] ?: "none",
+                                    onSelect = { newRaw ->
+                                        val updatedG = mode.gestures.toMutableMap().apply { put(gkey, newRaw) }
+                                        val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(gestures = updatedG)) }
+                                        ConfigRepository.save(context, cfg.copy(modes = updatedModes))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    color = RingSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, RingBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Настройки и обмен config.toml", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = RingText)
+
+                        Text("Удержание смены режима: ${cfg.settings.holdMs} мс", fontSize = 13.sp, color = RingText)
+                        Slider(
+                            value = cfg.settings.holdMs.toFloat(),
+                            onValueChange = { v ->
+                                ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(holdMs = v.toInt())))
+                            },
+                            valueRange = 250f..3000f
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Уведомления о смене режима", color = RingText, fontSize = 14.sp)
+                            Switch(
+                                checked = cfg.settings.notify,
+                                onCheckedChange = {
+                                    ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(notify = it)))
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Инвертировать скролл", color = RingText, fontSize = 14.sp)
+                            Switch(
+                                checked = cfg.settings.scrollInvert,
+                                onCheckedChange = {
+                                    ConfigRepository.save(context, cfg.copy(settings = cfg.settings.copy(scrollInvert = it)))
+                                }
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = mode.name,
+                            onValueChange = { newName ->
+                                val updatedModes = cfg.modes.toMutableList().apply { set(safeIdx, mode.copy(name = newName)) }
+                                ConfigRepository.save(context, cfg.copy(modes = updatedModes))
+                            },
+                            label = { Text("Название выбранного режима") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(onClick = onImportToml, modifier = Modifier.weight(1f)) {
+                                Text("Импорт .toml")
+                            }
+                            Button(
+                                onClick = onExportToml,
+                                colors = ButtonDefaults.buttonColors(containerColor = RingText, contentColor = RingBg),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Экспорт .toml")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PadButton(
+    mode: RingMode,
+    evKey: String,
+    glyph: String,
+    selected: Boolean,
+    pill: Boolean = false,
+    onClick: () -> Unit
+) {
+    val shape = if (pill) RoundedCornerShape(22.dp) else CircleShape
+    Surface(
+        color = if (selected) RingText else RingSurfaceAlt,
+        shape = shape,
+        border = BorderStroke(1.dp, if (selected) RingText else RingBorder),
+        modifier = Modifier
+            .size(width = if (pill) 92.dp else 82.dp, height = if (pill) 58.dp else 82.dp)
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                glyph,
+                fontSize = if (pill) 13.sp else 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) RingBg else RingText
+            )
+            Text(
+                actionSummary(mode.buttons[evKey] ?: "none"),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (selected) RingBg.copy(alpha = 0.78f) else RingMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionDropdown(selectedRaw: String, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val currentLabel = actionPresets.firstOrNull { it.raw == selectedRaw }?.label ?: actionSummary(selectedRaw)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = RingSurfaceAlt,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, RingBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(currentLabel, color = RingText, fontSize = 14.sp)
+                Text("▾", color = RingMuted, fontSize = 14.sp)
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(RingSurface)
+        ) {
+            actionPresets.forEach { preset ->
+                DropdownMenuItem(
+                    text = { Text(preset.label, color = RingText) },
+                    onClick = {
+                        expanded = false
+                        onSelect(preset.raw)
+                    }
+                )
+            }
+        }
+    }
+}

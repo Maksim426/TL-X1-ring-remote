@@ -1,0 +1,172 @@
+name: Build & Release TL-X1 Ring Remote (Linux / Windows / Android)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux (.deb + .tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Determine version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=1.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Syntax check & config round-trip test
+        working-directory: linux
+        run: |
+          python -m py_compile config.py ringd.py gui.py
+          python - << 'EOF'
+          import config as C
+          cfg = C.default_config()
+          toml_text = C.dumps_config(cfg)
+          import tomllib
+          parsed = C.normalize(tomllib.loads(toml_text))
+          assert len(parsed["modes"]) == len(cfg["modes"]), "modes mismatch"
+          assert parsed["settings"]["touch_invert_x"] is True
+          print("Linux config.py round-trip OK:", len(parsed["modes"]), "modes")
+          EOF
+
+      - name: Build .deb and portable .tar.gz
+        working-directory: linux
+        run: |
+          chmod +x build-deb.sh install.sh uninstall.sh ring-remote
+          ./build-deb.sh "${{ steps.ver.outputs.version }}" "$PWD/dist"
+          cd dist && sha256sum * > SHA256SUMS-linux.txt
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tl-x1-ring-remote-linux
+          path: linux/dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Windows dependencies
+        working-directory: windows
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Syntax check & config test
+        working-directory: windows
+        run: |
+          python -m py_compile config.py win_input.py service.py gui.py main.py
+          python main.py --version
+          python main.py --check
+
+      - name: Build standalone TL-X1-RingRemote-Windows.exe
+        working-directory: windows
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name "TL-X1-RingRemote-Windows" `
+            --hidden-import pystray `
+            --hidden-import PIL `
+            --hidden-import hid `
+            --paths . `
+            main.py
+          Get-FileHash dist\TL-X1-RingRemote-Windows.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  TL-X1-RingRemote-Windows.exe" } | Out-File -Encoding ascii dist\SHA256SUMS-windows.txt
+
+      - name: Upload Windows .exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tl-x1-ring-remote-windows-exe
+          path: |
+            windows/dist/TL-X1-RingRemote-Windows.exe
+            windows/dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  android:
+    name: Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          gradle --no-daemon assembleDebug
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TL-X1-RingRemote-Android.apk
+          cd dist && sha256sum TL-X1-RingRemote-Android.apk > SHA256SUMS-android.txt
+
+      - name: Upload Android .apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tl-x1-ring-remote-android-apk
+          path: android/dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [linux, windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "TL-X1 Ring Remote ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## Управление миниатюрным Bluetooth-пультом TL-X1
+
+            Готовые сборки для всех трёх платформ:
+            - **Linux**: `tl-x1-ring-remote_*.deb` (Debian/Ubuntu) и `*.tar.gz` (Arch/Fedora/любой дистрибутив)
+            - **Windows**: `TL-X1-RingRemote-Windows.exe` (портативный файл, без установки)
+            - **Android**: `TL-X1-RingRemote-Android.apk` (Android 8.0+)
+          files: release-assets/*
