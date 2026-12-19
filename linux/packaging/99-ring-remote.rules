@@ -1,4 +1,6 @@
-# udev rule for TL-X1 Ring Remote (uinput + HID access for group 'input')
-KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"
-SUBSYSTEM=="input", ATTRS{name}=="TL-X1*", MODE="0660", GROUP="input"
-SUBSYSTEM=="hidraw", ATTRS{name}=="TL-X1*", MODE="0660", GROUP="input"
+# udev rule for TL-X1 Ring Remote (uinput + HID access for logged-in user & group 'input')
+KERNEL=="uinput", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*TL-X1*", MODE="0660", GROUP="input", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*TLX1*", MODE="0660", GROUP="input", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{name}=="*TL-X1*", MODE="0660", GROUP="input", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{name}=="*TLX1*", MODE="0660", GROUP="input", TAG+="uaccess"

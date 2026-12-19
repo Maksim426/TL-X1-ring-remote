@@ -801,17 +801,27 @@ class RingApp(Adw.Application):
         self.flash_label.add_css_class("ring-flash")
         self.overlay.add_overlay(self.flash_label)
 
-        self.status_label = Gtk.Label(
-            xalign=0,
-            ellipsize=Pango.EllipsizeMode.END,
-            margin_top=6,
-            margin_bottom=6,
+        status_bar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            margin_top=4,
+            margin_bottom=4,
             margin_start=12,
             margin_end=12,
         )
+        self.status_label = Gtk.Label(
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
         self.status_label.add_css_class("dim-label")
         self.status_label.add_css_class("caption")
-        toolbar.add_bottom_bar(self.status_label)
+        self.start_daemon_btn = Gtk.Button(label="Запустить демон", visible=False)
+        self.start_daemon_btn.add_css_class("suggested-action")
+        self.start_daemon_btn.connect("clicked", lambda *_: self._start_daemon_now())
+        status_bar.append(self.status_label)
+        status_bar.append(self.start_daemon_btn)
+        toolbar.add_bottom_bar(status_bar)
         self.win.set_content(self.overlay)
 
         kc = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
@@ -1453,6 +1463,10 @@ class RingApp(Adw.Application):
         page.append(g2)
 
         g3 = Adw.PreferencesGroup(title="Работа в фоне (systemd --user)")
+        dm_entry = Adw.EntryRow(title="Фильтр имени устройства (необязательно, например TL-X1)")
+        dm_entry.set_text(str(s.get("device_match") or ""))
+        dm_entry.connect("notify::text", lambda r, _: (s.__setitem__("device_match", r.get_text().strip()), self.schedule_save()))
+        g3.add(dm_entry)
         sr = Adw.ActionRow(title="ring-remote.service", subtitle=f"Версия {C.VERSION} · демон работает даже когда окно закрыто")
         bb = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         en = Gtk.Button(label="Автозапуск вкл.")
@@ -1522,6 +1536,43 @@ class RingApp(Adw.Application):
                 msg = "systemctl не найден в системе"
             except Exception as e:
                 msg = f"Ошибка службы: {e}"
+            GLib.idle_add(self.set_subtitle, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_daemon_now(self):
+        import threading
+
+        ringd_py = Path(__file__).resolve().parent / "ringd.py"
+        self.start_daemon_btn.set_sensitive(False)
+
+        def worker():
+            msg = "Демон запущен"
+            started = False
+            try:
+                r = subprocess.run(
+                    ["systemctl", "--user", "start", "ring-remote.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                )
+                started = r.returncode == 0
+            except Exception:
+                started = False
+            if not started:
+                try:
+                    subprocess.Popen(
+                        [sys.executable, str(ringd_py)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    started = True
+                    msg = "Демон ringd запущен в фоне"
+                except Exception as e:
+                    msg = f"Не удалось запустить демон: {e}"
+            GLib.idle_add(self.start_daemon_btn.set_sensitive, True)
             GLib.idle_add(self.set_subtitle, msg)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1694,12 +1745,14 @@ class RingApp(Adw.Application):
         except (TypeError, ValueError):
             fresh = False
         if not fresh:
-            msg = "○ Демон не запущен — Настройки -> Автозапуск вкл."
+            msg = "○ Демон не запущен — нажмите «Запустить демон» справа"
             if self._config_error:
                 msg = f"○ {self._config_error} (сделаем .bak при сохранении)"
             self.status_label.set_text(msg)
+            self.start_daemon_btn.set_visible(True)
             return True
 
+        self.start_daemon_btn.set_visible(False)
         mid = st.get("mode_id") or ""
         if mid and mid != self.active_mode_id:
             self.active_mode_id = mid
@@ -1710,7 +1763,7 @@ class RingApp(Adw.Application):
         if err:
             self.status_label.set_text(f"○ Ошибка демона: {err}")
         elif not st.get("connected"):
-            self.status_label.set_text("◌ Демон в фоне, пульт TL-X1 спит (нажмите кнопку на пульте)")
+            self.status_label.set_text("◌ Демон в фоне, пульт TL-X1 не виден (нажмите кнопку на пульте или проверьте Bluetooth/фильтр)")
         else:
             dev_info = ", ".join(st.get("devices") or [])
             txt = f"● Подключено ({dev_info}) | режим: {st.get('mode_name', '')}"

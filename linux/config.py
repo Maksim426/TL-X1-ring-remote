@@ -318,6 +318,7 @@ def default_config():
             "scroll_focused": False,
             "notify": True,
             "default_mode": "media",
+            "device_match": "",
         },
         "keymap": km,
         "buttons": dict(BUTTON_LABELS),
@@ -409,6 +410,7 @@ def normalize(cfg):
     settings["scroll_focused"] = bool(settings.get("scroll_focused", False))
     settings["notify"] = bool(settings.get("notify", True))
     settings["default_mode"] = str(settings.get("default_mode") or "")
+    settings["device_match"] = str(settings.get("device_match") or "").strip()
 
     raw_modes = cfg.get("modes")
     modes = []

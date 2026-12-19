@@ -12,7 +12,8 @@ import androidx.core.content.ContextCompat
 data class DeviceStatus(
     val bluetoothPermissionGranted: Boolean,
     val pairedTlx1Devices: List<String>,
-    val accessibilityEnabled: Boolean
+    val accessibilityEnabled: Boolean,
+    val accessibilityConnected: Boolean = false
 )
 
 object BluetoothMonitor {
@@ -48,7 +49,8 @@ object BluetoothMonitor {
         return DeviceStatus(
             bluetoothPermissionGranted = hasPerm,
             pairedTlx1Devices = devices,
-            accessibilityEnabled = isAccessibilityEnabled(context)
+            accessibilityEnabled = isAccessibilityEnabled(context),
+            accessibilityConnected = RingAccessibilityService.instance != null
         )
     }
 

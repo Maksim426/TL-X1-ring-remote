@@ -2,6 +2,7 @@ package io.github.ringremote.tlx1.ui
 
 import android.content.Intent
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +55,7 @@ import io.github.ringremote.tlx1.model.actionPresets
 import io.github.ringremote.tlx1.model.actionSummary
 import io.github.ringremote.tlx1.model.physicalSlots
 import io.github.ringremote.tlx1.service.DeviceStatus
+import io.github.ringremote.tlx1.service.RingAccessibilityService
 
 @Composable
 fun RingRemoteScreen(
@@ -117,24 +119,28 @@ fun RingRemoteScreen(
                         else -> "Сопряжено: ${deviceStatus.pairedTlx1Devices.joinToString(", ")}"
                     }
                     Text(btText, fontSize = 13.sp, color = RingText)
+                    val svcText = when {
+                        deviceStatus.accessibilityConnected -> "Служба перехвата: активна и работает"
+                        deviceStatus.accessibilityEnabled -> "Служба включена, но остановлена системой — выключите и включите её заново"
+                        else -> "Служба перехвата: выключена"
+                    }
                     Text(
-                        if (deviceStatus.accessibilityEnabled) "Служба перехвата: активна"
-                        else "Служба перехвата: выключена",
+                        svcText,
                         fontSize = 13.sp,
-                        color = RingMuted
+                        color = if (deviceStatus.accessibilityConnected) RingText else RingMuted
                     )
                     if (lastEvent.isNotBlank()) {
                         Text("Последнее событие: $lastEvent", fontSize = 12.sp, color = RingMuted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!deviceStatus.accessibilityEnabled) {
+                        if (!deviceStatus.accessibilityConnected) {
                             Button(
                                 onClick = {
                                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = RingText, contentColor = RingBg)
                             ) {
-                                Text("Включить службу")
+                                Text(if (deviceStatus.accessibilityEnabled) "Открыть службу" else "Включить службу")
                             }
                         }
                         if (!deviceStatus.bluetoothPermissionGranted) {
@@ -314,6 +320,22 @@ fun RingRemoteScreen(
                             ) {
                                 Text(if (learningCallback != null) "Отмена" else "С пульта")
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val ok = RingAccessibilityService.testAction(currentAction)
+                                if (!ok) {
+                                    Toast.makeText(
+                                        context,
+                                        "Сначала включите службу перехвата TL-X1",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Тест действия")
                         }
                     }
                 }

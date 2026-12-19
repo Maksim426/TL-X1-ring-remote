@@ -621,6 +621,31 @@ class LinuxRingDaemonTests(unittest.TestCase):
         self.assertIn("неверное направление", out)
         self.assertIn("неизвестное действие", out)
 
+    def test_uinput_permission_error_resilience(self):
+        with patch.object(
+            self.ringd,
+            "UInput",
+            side_effect=PermissionError("Permission denied: '/dev/uinput'"),
+        ):
+            with redirect_stderr(io.StringIO()):
+                d = self.ringd.RingDaemon()
+            self.assertIsNone(d.uinput_kbd)
+            self.assertIsNone(d.uinput_mouse)
+            self.assertIn("uinput", d.last_error.lower())
+            # Must not crash when emitting keys/wheels or shutting down without uinput
+            d._ui_key_press([self.ec.KEY_A], hold=0.01)
+            d._flush_releases([self.ec.KEY_A])
+            d._emit_wheel(self.ec.REL_WHEEL, 1)
+            with redirect_stderr(io.StringIO()):
+                d.shutdown()
+
+    def test_custom_device_match_setting(self):
+        self.assertFalse(self.daemon._matches_prefix("AB Shutter3"))
+        self.daemon.cfg["settings"]["device_match"] = "AB Shutter3"
+        self.assertTrue(self.daemon._matches_prefix("AB Shutter3"))
+        self.assertTrue(self.daemon._matches_prefix("ab shutter3 remote"))
+        self.assertFalse(self.daemon._matches_prefix("Logitech MX Keys"))
+
 
 class WindowsServiceTests(unittest.TestCase):
     def setUp(self):
@@ -742,6 +767,23 @@ class WindowsServiceTests(unittest.TestCase):
         self.assertIn("URL", self.svc.last_event)
         self.svc.perform("key:KEY_NO_SUCH")
         self.assertIn("KEY_NO_SUCH", self.svc.last_event)
+
+    def test_hook_error_exposed_and_intercept_pause_clears_pressed(self):
+        states: list[dict] = []
+        self.svc.on_state = states.append
+        self.svc._hook.error = "SetWindowsHookExW failed (err=5)"
+        self.svc._pressed["KEY_VOLUMEUP"] = {
+            "t0": time.monotonic(),
+            "hold_fired": False,
+            "repeat_at": None,
+            "action": "volume_up",
+        }
+        cfg = self.cfg_mod.default_config()
+        cfg["settings"]["intercept_enabled"] = False
+        self.svc.update_config(cfg)
+        self.assertEqual(self.svc._pressed, {})
+        self.assertTrue(states)
+        self.assertEqual(states[-1]["error"], "SetWindowsHookExW failed (err=5)")
 
 
 class WindowsInputModuleTests(unittest.TestCase):

@@ -19,6 +19,18 @@ import io.github.ringremote.tlx1.model.RingMode
 
 class RingAccessibilityService : AccessibilityService() {
 
+    companion object {
+        @Volatile
+        var instance: RingAccessibilityService? = null
+            private set
+
+        fun testAction(raw: String): Boolean {
+            val svc = instance ?: return false
+            svc.performAction(raw)
+            return true
+        }
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val holdRunnables = mutableMapOf<String, Runnable>()
     private val holdFired = mutableSetOf<String>()
@@ -26,6 +38,7 @@ class RingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ConfigRepository.ensureLoaded(this)
         ConfigRepository.postEvent("Служба TL-X1 активна")
@@ -46,11 +59,13 @@ class RingAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
         clearHoldTimers()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         clearHoldTimers()
         super.onDestroy()
     }
@@ -164,10 +179,29 @@ class RingAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            "key" -> when (rest.uppercase()) {
-                "KEY_BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
-                "KEY_HOMEPAGE" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "key" -> when (rest.trim().uppercase()) {
+                "KEY_BACK", "KEY_ESC" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "KEY_HOMEPAGE", "KEY_HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
                 "KEY_ENTER" -> dispatchCenterPress()
+                "KEY_MENU" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                "KEY_VOLUMEUP" -> audioManager?.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                "KEY_VOLUMEDOWN" -> audioManager?.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                "KEY_MUTE" -> audioManager?.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                "KEY_PLAYPAUSE", "KEY_SPACE" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "KEY_NEXTSONG" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                "KEY_PREVIOUSSONG" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                "KEY_STOPCD" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+                "KEY_UP", "KEY_PAGEUP" -> dispatchScreenScroll("up")
+                "KEY_DOWN", "KEY_PAGEDOWN" -> dispatchScreenScroll("down")
+                "KEY_LEFT" -> dispatchScreenScroll("left")
+                "KEY_RIGHT" -> dispatchScreenScroll("right")
+                "KEY_POWER" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                }
+                "KEY_SYSRQ" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                }
+                else -> ConfigRepository.postEvent("Неподдерживаемая клавиша Android: $rest")
             }
             "window" -> when (rest) {
                 "next", "prev" -> performGlobalAction(GLOBAL_ACTION_RECENTS)

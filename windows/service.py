@@ -68,6 +68,8 @@ class WindowsRingService:
             cur_id = self.current_mode().get("id", "")
             self.cfg = C.normalize(cfg)
             self.mode_index = self._mode_index_by_id(cur_id)
+            if not self.settings.get("intercept_enabled", True):
+                self._pressed.clear()
         self._emit_state()
 
     def set_mode_by_id(self, mid: str):
@@ -132,6 +134,7 @@ class WindowsRingService:
                         "connected": bool(self.devices),
                         "last_event": self.last_event,
                         "learning": self.learn_callback is not None,
+                        "error": getattr(self._hook, "error", ""),
                     }
                 self.on_state(state)
             except Exception:

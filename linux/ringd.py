@@ -131,16 +131,26 @@ def run_diagnostics() -> int:
         ok = False
 
     found = []
+    all_devs = []
     try:
         txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
+        match_override = str(cfg.get("settings", {}).get("device_match", "")).strip() if 'cfg' in locals() else ""
         for block in txt.split("\n\n"):
             m = re.search(r'N: Name="([^"]*)"', block)
             h = re.search(r"H: Handlers=([^\n]+)", block)
             if not m or not h:
                 continue
-            upper = m.group(1).upper()
-            if "TL-X1" in upper or "TLX1" in upper:
-                found.append((m.group(1), h.group(1)))
+            name = m.group(1)
+            handlers = h.group(1)
+            if "event" in handlers and name not in ("ring-remote-keyboard", "ring-remote-mouse"):
+                all_devs.append((name, handlers))
+            upper = name.upper()
+            compact = upper.replace("-", "").replace("_", "").replace(" ", "")
+            is_match = "TL-X1" in upper or "TLX1" in compact
+            if match_override and match_override.upper() in upper:
+                is_match = True
+            if is_match:
+                found.append((name, handlers))
     except OSError:
         pass
     if found:
@@ -148,7 +158,11 @@ def run_diagnostics() -> int:
         for name, handlers in found:
             print(f"     - {name}: {handlers}")
     else:
-        print(f"[ИНФО] Пульт {C.DEVICE_PREFIX} сейчас не подключён (нажмите любую кнопку на пульте)")
+        print(f"[ИНФО] Пульт {C.DEVICE_PREFIX} сейчас не обнаружен по имени (нажмите любую кнопку на пульте)")
+        if all_devs:
+            print("Доступные устройства ввода (если пульт определяется под другим именем, укажите его в Настройках):")
+            for name, handlers in all_devs[:20]:
+                print(f"  - {name}: {handlers}")
 
     print("\nВспомогательные утилиты:")
     for cmd in ("hyprctl", "qs", "wpctl", "pactl", "brightnessctl", "wtype", "ydotool", "xdotool", "notify-send", "xdg-open"):
@@ -172,7 +186,10 @@ class RingDaemon:
         self.last_error = self.config_error or ""
 
         self.mouse_buttons = _mouse_buttons()
-        self.uinput_kbd, self.uinput_mouse = self._make_uinputs()
+        self.uinput_kbd = None
+        self.uinput_mouse = None
+        self._last_uinput_try = 0.0
+        self._init_uinputs_safe()
         self.env = self._action_env()
         self.have_qs = shutil.which("qs") is not None
         self.have_hyprctl = shutil.which("hyprctl") is not None
@@ -231,6 +248,24 @@ class RingDaemon:
             return None
 
     # ---------------------------------------------------------------- uinput
+    def _init_uinputs_safe(self):
+        self._last_uinput_try = time.monotonic()
+        if self.uinput_kbd is not None and self.uinput_mouse is not None:
+            return True
+        try:
+            self.uinput_kbd, self.uinput_mouse = self._make_uinputs()
+            if "uinput" in self.last_error:
+                self.last_error = self.config_error or ""
+                self.state_dirty = True
+            return True
+        except Exception as e:
+            msg = f"Нет доступа к /dev/uinput ({e}). Добавьте пользователя в группу input или запустите install.sh --with-udev"
+            if self.last_error != msg:
+                self.last_error = msg
+                self.state_dirty = True
+                log(msg)
+            return False
+
     def _make_uinputs(self):
         btn_codes = set(ecodes.BTN.keys())
         kbd_keys = [
@@ -246,24 +281,30 @@ class RingDaemon:
             bustype=ecodes.BUS_USB,
             phys="ring-remote/keyboard",
         )
-        mouse = UInput(
-            {
-                ecodes.EV_KEY: sorted(self.mouse_buttons),
-                ecodes.EV_REL: [
-                    ecodes.REL_WHEEL,
-                    ecodes.REL_HWHEEL,
-                    ecodes.REL_WHEEL_HI_RES,
-                    ecodes.REL_HWHEEL_HI_RES,
-                ],
-            },
-            name="ring-remote-mouse",
-            vendor=self.SELF_VENDOR,
-            product=0x5253,
-            version=0x0001,
-            bustype=ecodes.BUS_USB,
-            phys="ring-remote/mouse",
-            input_props=[ecodes.INPUT_PROP_POINTER],
-        )
+        try:
+            mouse = UInput(
+                {
+                    ecodes.EV_KEY: sorted(self.mouse_buttons),
+                    ecodes.EV_REL: [
+                        ecodes.REL_WHEEL,
+                        ecodes.REL_HWHEEL,
+                        ecodes.REL_WHEEL_HI_RES,
+                        ecodes.REL_HWHEEL_HI_RES,
+                    ],
+                },
+                name="ring-remote-mouse",
+                vendor=self.SELF_VENDOR,
+                product=0x5253,
+                version=0x0001,
+                bustype=ecodes.BUS_USB,
+                phys="ring-remote/mouse",
+            )
+        except Exception:
+            try:
+                kbd.close()
+            except Exception:
+                pass
+            raise
         kbd_path = getattr(getattr(kbd, "device", None), "path", "?")
         mouse_path = getattr(getattr(mouse, "device", None), "path", "?")
         log(f"созданы uinput: ring-remote-keyboard ({kbd_path}), ring-remote-mouse ({mouse_path})")
@@ -308,8 +349,14 @@ class RingDaemon:
     # -------------------------------------------------------------- scanning
     def _matches_prefix(self, name: str) -> bool:
         upper = (name or "").upper()
+        compact = upper.replace("-", "").replace("_", "").replace(" ", "")
         p = C.DEVICE_PREFIX.upper()
-        return p in upper or p.replace("-", "") in upper
+        if p in upper or p.replace("-", "") in compact:
+            return True
+        custom = str(self.settings.get("device_match") or "").strip().upper()
+        if custom and (custom in upper or custom.replace("-", "").replace("_", "").replace(" ", "") in compact):
+            return True
+        return False
 
     def _is_self_device(self, dev) -> bool:
         phys = getattr(dev, "phys", "") or ""
@@ -379,7 +426,12 @@ class RingDaemon:
                 continue
             try:
                 dev = InputDevice(path)
-            except Exception:
+            except Exception as e:
+                err = f"Нет доступа к {path} ({e}). Проверьте права группы input и udev-правило."
+                if self.last_error != err:
+                    self.last_error = err
+                    self.state_dirty = True
+                    log(err)
                 continue
             role = self._ring_role(dev)
             if role is None:
@@ -388,9 +440,15 @@ class RingDaemon:
             try:
                 dev.grab()
             except Exception as e:
-                log(f"не удалось захватить {dev.name}: {e}")
+                err = f"Не удалось захватить {dev.name}: {e}"
+                if self.last_error != err:
+                    self.last_error = err
+                    self.state_dirty = True
+                    log(err)
                 dev.close()
                 continue
+            if self.last_error.startswith(("Нет доступа к /dev/input", "Не удалось захватить")):
+                self.last_error = self.config_error or ""
             caps = dev.capabilities(absinfo=False)
             rels = caps.get(ecodes.EV_REL, [])
             has_hires_wheel = ecodes.REL_WHEEL_HI_RES in rels
@@ -534,6 +592,8 @@ class RingDaemon:
     def _emit_wheel(self, wx=0, wy=0, hx=0, hy=0):
         if not (wx or wy or hx or hy):
             return
+        if self.uinput_mouse is None and not self._init_uinputs_safe():
+            return
         self._scroll_warp()
         if hy:
             self.uinput_mouse.write(ecodes.EV_REL, ecodes.REL_WHEEL_HI_RES, int(hy))
@@ -598,14 +658,16 @@ class RingDaemon:
                     continue
                 self._held_counts.pop(c, None)
             ui = self._uinput_for_code(c)
+            if ui is None:
+                continue
             ui.write(ecodes.EV_KEY, c, 0)
             if ui is self.uinput_mouse:
                 used_mouse = True
             else:
                 used_kbd = True
-        if used_kbd:
+        if used_kbd and self.uinput_kbd is not None:
             self.uinput_kbd.syn()
-        if used_mouse:
+        if used_mouse and self.uinput_mouse is not None:
             self.uinput_mouse.syn()
 
     def process_timers(self, now):
@@ -810,19 +872,23 @@ class RingDaemon:
         codes = [c for c in codes if c is not None]
         if not codes:
             return
+        if (self.uinput_kbd is None or self.uinput_mouse is None) and not self._init_uinputs_safe():
+            return
         used_kbd = False
         used_mouse = False
         for c in codes:
-            self._held_counts[c] = self._held_counts.get(c, 0) + 1
             ui = self._uinput_for_code(c)
+            if ui is None:
+                continue
+            self._held_counts[c] = self._held_counts.get(c, 0) + 1
             ui.write(ecodes.EV_KEY, c, 1)
             if ui is self.uinput_mouse:
                 used_mouse = True
             else:
                 used_kbd = True
-        if used_kbd:
+        if used_kbd and self.uinput_kbd is not None:
             self.uinput_kbd.syn()
-        if used_mouse:
+        if used_mouse and self.uinput_mouse is not None:
             self.uinput_mouse.syn()
         self._seq += 1
         heapq.heappush(
@@ -1137,6 +1203,8 @@ class RingDaemon:
         self.write_state(force=True)
         while self.running:
             now = time.monotonic()
+            if (self.uinput_kbd is None or self.uinput_mouse is None) and now - self._last_uinput_try >= 3.0:
+                self._init_uinputs_safe()
             if now - self.last_scan >= 1.0:
                 self.scan(now)
             self.reload_if_needed()
@@ -1186,6 +1254,8 @@ class RingDaemon:
         for fd in list(self.devices.keys()):
             self.drop_device(fd)
         for ui in (self.uinput_kbd, self.uinput_mouse):
+            if ui is None:
+                continue
             try:
                 ui.close()
             except Exception:

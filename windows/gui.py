@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -50,11 +51,14 @@ class RingWindowsApp:
         self.root.minsize(760, 500)
         self.root.configure(bg=self.BG)
 
+        self._ui_queue: queue.Queue = queue.Queue()
+        self._poll_job = None
         self._setup_styles()
         self.service = WindowsRingService(self.cfg, on_state=self._on_service_state)
         self._build_ui()
         self._refresh_modes_list()
         self._load_mode_page()
+        self._poll_job = self.root.after(40, self._drain_ui_queue)
         self.service.start()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -64,6 +68,24 @@ class RingWindowsApp:
             self.root.withdraw()
         if self._config_error:
             self.status_lbl.configure(text=f"Внимание: {self._config_error} (сделаем .bak при сохранении)")
+
+    def _enqueue_ui(self, fn):
+        self._ui_queue.put(fn)
+
+    def _drain_ui_queue(self):
+        while True:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:
+                pass
+        try:
+            self._poll_job = self.root.after(40, self._drain_ui_queue)
+        except Exception:
+            self._poll_job = None
 
     def _setup_styles(self):
         st = ttk.Style(self.root)
@@ -234,7 +256,8 @@ class RingWindowsApp:
         pb2 = tk.Frame(p_card, bg=self.SURFACE)
         pb2.pack(fill="x")
         ttk.Button(pb2, text="Применить профиль", command=self._apply_profile).pack(side="left", padx=(0, 6))
-        ttk.Button(pb2, text="Удалить профиль", command=self._delete_profile).pack(side="left")
+        ttk.Button(pb2, text="Удалить профиль", command=self._delete_profile).pack(side="left", padx=(0, 6))
+        ttk.Button(pb2, text="Диагностика", command=self._show_diagnostics).pack(side="right")
 
     def _current_mode(self) -> dict:
         self.sel_mode_idx = max(0, min(self.sel_mode_idx, len(self.cfg["modes"]) - 1))
@@ -362,7 +385,7 @@ class RingWindowsApp:
                 self.learn_btn.configure(text="Определить кнопку с пульта")
                 self._load_mode_page()
 
-            self.root.after(0, ui_apply)
+            self._enqueue_ui(ui_apply)
 
         self.service.start_learn(on_learned)
 
@@ -488,9 +511,29 @@ class RingWindowsApp:
             self._refresh_modes_list()
             self._load_mode_page()
 
+    def _show_diagnostics(self):
+        devs = WI.detect_tlx1_devices()
+        hook_err = getattr(self.service._hook, "error", "")
+        lines = [
+            f"{C.APP_NAME} Windows v{C.VERSION}",
+            f"Конфиг: {C.CONFIG_PATH}",
+            f"Перехват WH_KEYBOARD_LL: {'ОШИБКА — ' + hook_err if hook_err else 'активен'}",
+            f"Найденные TL-X1: {', '.join(devs) if devs else 'не найден (перехват всё равно работает по кодам клавиш)'}",
+            f"Активный режим: {self.service.current_mode().get('name', '')}",
+            f"Последнее событие: {self.service.last_event or '—'}",
+            f"Системный трей: {'доступен' if HAVE_TRAY else 'недоступен'}",
+        ]
+        messagebox.showinfo("Диагностика TL-X1", "\n".join(lines))
+
     def _on_service_state(self, st: dict):
         def update():
-            conn = "● TL-X1 подключён" if st["connected"] else "◌ Перехват активен (ожидание TL-X1)"
+            err = st.get("error") or ""
+            if err:
+                conn = f"✖ {err}"
+            elif st["connected"]:
+                conn = f"● TL-X1 подключён ({', '.join(st.get('devices') or [])})"
+            else:
+                conn = "◌ Перехват активен (ожидание TL-X1)"
             ev = f" | {st['last_event']}" if st.get("last_event") else ""
             self.status_lbl.configure(text=f"{conn} | режим: {st['mode_name']}{ev}")
             if not st.get("learning"):
@@ -500,13 +543,13 @@ class RingWindowsApp:
                 self._last_active_mode_id = st.get("mode_id", "")
                 self._refresh_modes_list()
 
-        self.root.after(0, update)
+        self._enqueue_ui(update)
 
     def _start_tray(self):
         menu = pystray.Menu(
-            pystray.MenuItem("Открыть Пульт TL-X1", lambda: self.root.after(0, self.root.deiconify)),
+            pystray.MenuItem("Открыть Пульт TL-X1", lambda: self._enqueue_ui(self.root.deiconify)),
             pystray.MenuItem("Следующий режим", lambda: self.service.step_mode(1)),
-            pystray.MenuItem("Выход", lambda: self.root.after(0, self._quit_all)),
+            pystray.MenuItem("Выход", lambda: self._enqueue_ui(self._quit_all)),
         )
         self.tray_icon = pystray.Icon("tl-x1-ring-remote", _make_tray_icon(), C.APP_NAME, menu)
         self.tray_icon.run_detached()
@@ -522,6 +565,12 @@ class RingWindowsApp:
             self._quit_all()
 
     def _quit_all(self):
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except Exception:
+                pass
+            self._poll_job = None
         self.service.stop()
         if self.tray_icon is not None:
             try:

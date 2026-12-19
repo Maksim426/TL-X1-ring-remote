@@ -145,8 +145,10 @@ if IS_WINDOWS:
     WM_QUIT = 0x0012
 
     EXTENDED_VKS = frozenset({
-        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
-        0x5B, 0x5C, 0x5D, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E,
+        0x5B, 0x5C, 0x5D, 0xA3, 0xA5,
+        0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC,
+        0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
     })
 
     class MOUSEINPUT(ctypes.Structure):
@@ -203,6 +205,16 @@ if IS_WINDOWS:
     user32.UnhookWindowsHookEx.restype = wintypes.BOOL
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
+    user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.GetMessageW.restype = wintypes.BOOL
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = ctypes.c_ssize_t
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 
 def _send_inputs(items: list):
@@ -406,13 +418,19 @@ def set_windows_autostart(enable: bool, exe_path: str | None = None) -> bool:
     if not IS_WINDOWS:
         return False
     import winreg  # type: ignore
+    from pathlib import Path
 
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     value_name = "TL-X1-RingRemote"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
             if enable:
-                target = exe_path or (f'"{sys.executable}"' if getattr(sys, "frozen", False) else f'"{sys.executable}" "{sys.argv[0]}" --tray')
+                script_abs = str(Path(sys.argv[0]).resolve())
+                target = exe_path or (
+                    f'"{sys.executable}" --tray'
+                    if getattr(sys, "frozen", False)
+                    else f'"{sys.executable}" "{script_abs}" --tray'
+                )
                 winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, target)
             else:
                 try:
@@ -429,6 +447,7 @@ class KeyboardHook:
 
     def __init__(self, on_key_event):
         self.on_key_event = on_key_event
+        self.error: str = ""
         self._thread: threading.Thread | None = None
         self._thread_id = 0
         self._started = threading.Event()
@@ -439,11 +458,12 @@ class KeyboardHook:
     def start(self):
         if not IS_WINDOWS or self._running:
             return
+        self.error = ""
         self._running = True
         self._started.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
-        self._started.wait(timeout=1.0)
+        self._started.wait(timeout=1.5)
 
     def stop(self):
         self._running = False
@@ -461,11 +481,12 @@ class KeyboardHook:
         def callback(nCode, wParam, lParam):
             if nCode >= 0:
                 info = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                if info.dwExtraInfo != TLX1_MAGIC:
+                vk = int(info.vkCode)
+                if info.dwExtraInfo != TLX1_MAGIC and vk not in (0xE5, 0xE7):
                     is_down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
                     is_up = wParam in (WM_KEYUP, WM_SYSKEYUP)
                     if is_down or is_up:
-                        kname = VK_TO_KEY.get(int(info.vkCode), f"VK_{int(info.vkCode):02X}")
+                        kname = VK_TO_KEY.get(vk, f"VK_{vk:02X}")
                         try:
                             swallow = bool(self.on_key_event(kname, is_down))
                         except Exception:
@@ -476,6 +497,12 @@ class KeyboardHook:
 
         self._proc = HOOKPROC(callback)
         self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0)
+        if not self._hook:
+            err = ctypes.get_last_error()
+            self.error = f"Не удалось установить перехват клавиш (Win32 код {err})"
+            self._running = False
+            self._started.set()
+            return
         self._started.set()
         msg = wintypes.MSG()
         while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
