@@ -22,6 +22,9 @@ object ConfigRepository {
     private val _lastEvent = MutableStateFlow("")
     val lastEvent: StateFlow<String> = _lastEvent.asStateFlow()
 
+    private val _recentEvents = MutableStateFlow<List<String>>(emptyList())
+    val recentEvents: StateFlow<List<String>> = _recentEvents.asStateFlow()
+
     private val _learningCallback = MutableStateFlow<((String) -> Unit)?>(null)
     val learningCallback: StateFlow<((String) -> Unit)?> = _learningCallback.asStateFlow()
 
@@ -83,6 +86,11 @@ object ConfigRepository {
 
     fun postEvent(text: String) {
         _lastEvent.value = text
+    }
+
+    fun recordSignal(text: String) {
+        val next = (_recentEvents.value + text).takeLast(15)
+        _recentEvents.value = next
     }
 
     fun startLearning(onLearned: (String) -> Unit) {

@@ -9,6 +9,7 @@ ring-remote-mouse (кнопки мыши и колесо прокрутки дл
 """
 from __future__ import annotations
 
+from collections import deque
 import fcntl
 import grp
 import heapq
@@ -85,6 +86,9 @@ REPEAT_INTERVAL = 0.14
 REPEAT_KEY_INTERVAL = 0.08
 LEARN_TIMEOUT = 10.0
 HI_RES_STEP = 120
+BURST_TIMEOUT = 0.45
+BURST_REL_THRESHOLD = 12
+BURST_ABS_THRESHOLD = 80
 
 _DESKTOP_FIELD_CODES = frozenset({
     "%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%c", "%k", "%v", "%m",
@@ -93,6 +97,108 @@ _SHELL_META_RE = re.compile(r"[|&;<>()$`]")
 _TERMINAL_CANDIDATES = (
     "kitty", "foot", "alacritty", "wezterm", "gnome-terminal", "konsole", "xterm",
 )
+
+
+def _ev_code(name: str, fallback: int) -> int:
+    val = getattr(ecodes, name, None)
+    return int(val) if isinstance(val, int) else fallback
+
+
+def _pointer_burst_btn_codes() -> frozenset[int]:
+    return frozenset({
+        _ev_code("BTN_LEFT", 272),
+        _ev_code("BTN_TOUCH", 330),
+    })
+
+
+def _device_pointer_flags(caps: dict) -> tuple[bool, bool]:
+    """Returns (has_rel_xy, has_abs_xy) for distinguishing directional button bursts."""
+    rels = set(caps.get(ecodes.EV_REL, []) or ())
+    ev_abs = _ev_code("EV_ABS", 3)
+    abs_raw = caps.get(ev_abs, []) or ()
+    abs_codes = {item[0] if isinstance(item, (tuple, list)) else item for item in abs_raw}
+    rel_x = _ev_code("REL_X", 0)
+    rel_y = _ev_code("REL_Y", 1)
+    abs_x = _ev_code("ABS_X", 0)
+    abs_y = _ev_code("ABS_Y", 1)
+    mt_x = _ev_code("ABS_MT_POSITION_X", 53)
+    mt_y = _ev_code("ABS_MT_POSITION_Y", 54)
+    has_rel_xy = rel_x in rels or rel_y in rels
+    has_abs_xy = (abs_x in abs_codes and abs_y in abs_codes) or (mt_x in abs_codes and mt_y in abs_codes)
+    return has_rel_xy, has_abs_xy
+
+
+def run_monitor(seconds: float = 15.0) -> int:
+    """Показывает сырые события от найденных устройств TL-X1 для диагностики одинаковых кодов."""
+    if InputDevice is None or ecodes is None:
+        print("Ошибка: установите python-evdev", file=sys.stderr)
+        return 1
+    cfg, _ = C.load_config_safe()
+    match_override = str(cfg.get("settings", {}).get("device_match", "")).strip().upper()
+    paths = []
+    try:
+        txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
+        for block in txt.split("\n\n"):
+            m = re.search(r'N: Name="([^"]*)"', block)
+            h = re.search(r"H: Handlers=([^\n]+)", block)
+            if not m or not h:
+                continue
+            name = m.group(1)
+            upper = name.upper()
+            compact = upper.replace("-", "").replace("_", "").replace(" ", "")
+            is_match = "TL-X1" in upper or "TLX1" in compact
+            if match_override and match_override in upper:
+                is_match = True
+            if is_match and name not in ("ring-remote-keyboard", "ring-remote-mouse"):
+                for tok in h.group(1).split():
+                    if tok.startswith("event"):
+                        paths.append(("/dev/input/" + tok, name))
+    except OSError:
+        pass
+    if not paths:
+        print("Устройство TL-X1 не найдено. Нажмите кнопку на пульте или задайте device_match.")
+        return 2
+    devs = {}
+    for p, nm in paths:
+        try:
+            d = InputDevice(p)
+            devs[d.fd] = (d, nm)
+            print(f"Слушаю: {nm} ({p})")
+        except OSError as e:
+            print(f"Нет доступа к {p}: {e}")
+    if not devs:
+        return 2
+    print(f"Нажмите по очереди все 7 кнопок пульта ({int(seconds)} с)...")
+    end = time.monotonic() + max(1.0, seconds)
+    try:
+        while time.monotonic() < end:
+            r, _, _ = select.select(list(devs.keys()), [], [], 0.1)
+            for fd in r:
+                d, nm = devs[fd]
+                try:
+                    for ev in d.read():
+                        if ev.type == ecodes.EV_SYN:
+                            continue
+                        if ev.type == ecodes.EV_KEY:
+                            kn = key_name(ev.code)
+                            print(f"[{nm}] EV_KEY {kn} (code={ev.code}) val={ev.value}")
+                        elif ev.type == ecodes.EV_REL:
+                            rn = getattr(ecodes, "REL", {}).get(ev.code, f"REL_{ev.code}")
+                            print(f"[{nm}] EV_REL {rn} val={ev.value}")
+                        elif ev.type == _ev_code("EV_ABS", 3):
+                            an = getattr(ecodes, "ABS", {}).get(ev.code, f"ABS_{ev.code}")
+                            print(f"[{nm}] EV_ABS {an} val={ev.value}")
+                        elif ev.type == _ev_code("EV_MSC", 4):
+                            print(f"[{nm}] EV_MSC code={ev.code} val=0x{ev.value:X}")
+                except OSError:
+                    continue
+    finally:
+        for d, _ in devs.values():
+            try:
+                d.close()
+            except Exception:
+                pass
+    return 0
 
 
 def run_diagnostics() -> int:
@@ -203,6 +309,9 @@ class RingDaemon:
         self.devices = {}
         self.tracked = set()
         self.btn = {}
+        self._last_scan: dict[int, int] = {}
+        self._bursts: dict[int, dict] = {}
+        self.recent_events: deque[str] = deque(maxlen=20)
         self.wheel_detent_x: dict[int, int] = {}
         self.wheel_detent_y: dict[int, int] = {}
         self._last_scroll_note = 0.0
@@ -453,6 +562,7 @@ class RingDaemon:
             rels = caps.get(ecodes.EV_REL, [])
             has_hires_wheel = ecodes.REL_WHEEL_HI_RES in rels
             has_hires_hwheel = ecodes.REL_HWHEEL_HI_RES in rels
+            has_rel_xy, has_abs_xy = _device_pointer_flags(caps)
             self.tracked.add(ident)
             self.devices[dev.fd] = {
                 "dev": dev,
@@ -461,16 +571,21 @@ class RingDaemon:
                 "ident": ident,
                 "has_hires_wheel": has_hires_wheel,
                 "has_hires_hwheel": has_hires_hwheel,
+                "has_rel_xy": has_rel_xy,
+                "has_abs_xy": has_abs_xy,
             }
             log(
                 f"подключено: {dev.name} ({path}, role={role}, "
-                f"hires_v={has_hires_wheel}, hires_h={has_hires_hwheel})"
+                f"hires_v={has_hires_wheel}, hires_h={has_hires_hwheel}, "
+                f"rel_xy={has_rel_xy}, abs_xy={has_abs_xy})"
             )
             self.state_dirty = True
 
     def _clear_device_state(self, fd):
         for k in [k for k in self.btn if k[0] == fd]:
             self.btn.pop(k, None)
+        self._last_scan.pop(fd, None)
+        self._bursts.pop(fd, None)
         self.wheel_detent_x.pop(fd, None)
         self.wheel_detent_y.pop(fd, None)
 
@@ -492,13 +607,93 @@ class RingDaemon:
     def note_event(self, text: str):
         self.last_event = text
         self.event_seq += 1
+        ts = time.strftime("%H:%M:%S")
+        self.recent_events.append(f"{ts} {text}")
         self.state_dirty = True
+
+    def _resolve_event_key_name(self, fd: int, code: int) -> str:
+        name = key_name(code)
+        unknown_code = _ev_code("KEY_UNKNOWN", 240)
+        scan = self._last_scan.pop(fd, None)
+        if (code == unknown_code or name == "KEY_UNKNOWN") and scan is not None:
+            return f"KEY_SCAN_{scan & 0xFFFFFF:04X}"
+        return name
+
+    def _classify_burst(self, pkt: dict) -> str:
+        dx = pkt["dx"]
+        dy = pkt["dy"]
+        thr = BURST_ABS_THRESHOLD if pkt.get("is_abs") else BURST_REL_THRESHOLD
+        if abs(dx) < thr and abs(dy) < thr:
+            return "BTN_TLX1_CENTER"
+        if abs(dy) >= abs(dx):
+            return "BTN_TLX1_UP" if dy < 0 else "BTN_TLX1_DOWN"
+        return "BTN_TLX1_LEFT" if dx < 0 else "BTN_TLX1_RIGHT"
+
+    def _finish_burst(self, fd: int, info: dict, now: float):
+        pkt = self._bursts.pop(fd, None)
+        if not pkt:
+            return
+        name = self._classify_burst(pkt)
+        raw_dx, raw_dy = pkt["dx"], pkt["dy"]
+        detail = f"dx={raw_dx}, dy={raw_dy}"
+        duration = now - pkt["t0"]
+        if self.learn_until > now:
+            self.learn_until = 0.0
+            self.learned_key = name
+            self.learned_seq += 1
+            self.note_event(f"код кнопки: {name} ({detail})")
+            log(f"определена кнопка: {name} ({detail})")
+            self.write_state(force=True)
+            return
+        log(f"кнопка (пакет {pkt['btn_name']}): {name} ({detail})")
+        self.note_event(f"кнопка {name} ({detail})")
+        hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
+        if name == self.settings.get("mode_button") and duration >= hold_s:
+            self.perform("mode:next")
+            return
+        action = self.current_mode().get("buttons", {}).get(name, "none")
+        if action and action != "none":
+            self.perform(action)
 
     def handle_event(self, info, ev, now):
         fd = info["dev"].fd
         if ev.type == ecodes.EV_SYN and ev.code == ecodes.SYN_DROPPED:
             log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED) — сброс состояния")
             self._clear_device_state(fd)
+            return
+        ev_msc = _ev_code("EV_MSC", 4)
+        msc_scan = _ev_code("MSC_SCAN", 4)
+        if ev.type == ev_msc and ev.code == msc_scan:
+            self._last_scan[fd] = int(ev.value)
+            return
+        has_ptr = bool(info.get("has_rel_xy") or info.get("has_abs_xy"))
+        ev_abs = _ev_code("EV_ABS", 3)
+        if has_ptr and ev.type == ecodes.EV_REL and ev.code in (_ev_code("REL_X", 0), _ev_code("REL_Y", 1)):
+            pkt = self._bursts.get(fd)
+            if pkt is not None and not pkt["is_abs"]:
+                if ev.code == _ev_code("REL_X", 0):
+                    pkt["dx"] += int(ev.value)
+                else:
+                    pkt["dy"] += int(ev.value)
+                pkt["last_t"] = now
+            return
+        if has_ptr and ev.type == ev_abs:
+            pkt = self._bursts.get(fd)
+            if pkt is not None:
+                is_x = ev.code in (_ev_code("ABS_X", 0), _ev_code("ABS_MT_POSITION_X", 53))
+                is_y = ev.code in (_ev_code("ABS_Y", 1), _ev_code("ABS_MT_POSITION_Y", 54))
+                if is_x:
+                    if pkt["start_x"] is None:
+                        pkt["start_x"] = int(ev.value)
+                    pkt["dx"] = int(ev.value) - pkt["start_x"]
+                    pkt["is_abs"] = True
+                    pkt["last_t"] = now
+                elif is_y:
+                    if pkt["start_y"] is None:
+                        pkt["start_y"] = int(ev.value)
+                    pkt["dy"] = int(ev.value) - pkt["start_y"]
+                    pkt["is_abs"] = True
+                    pkt["last_t"] = now
             return
         if ev.type == ecodes.EV_KEY:
             self.handle_button(info, ev.code, ev.value, now)
@@ -541,8 +736,27 @@ class RingDaemon:
         if val == 2:
             return
         fd = info["dev"].fd
+        has_ptr = bool(info.get("has_rel_xy") or info.get("has_abs_xy"))
+        if has_ptr and code in _pointer_burst_btn_codes():
+            if val == 1:
+                self._bursts[fd] = {
+                    "btn_code": code,
+                    "btn_name": key_name(code),
+                    "t0": now,
+                    "last_t": now,
+                    "is_abs": bool(info.get("has_abs_xy") and not info.get("has_rel_xy")),
+                    "start_x": None,
+                    "start_y": None,
+                    "dx": 0,
+                    "dy": 0,
+                }
+                return
+            elif val == 0:
+                self._finish_burst(fd, info, now)
+                return
+
         key = (fd, code)
-        name = key_name(code)
+        name = self._resolve_event_key_name(fd, code)
         if val == 1:
             if self.learn_until > now:
                 self.learn_until = 0.0
@@ -557,6 +771,7 @@ class RingDaemon:
             log(f"кнопка: {name}")
             self.note_event(f"кнопка {name}")
             self.btn[key] = {
+                "name": name,
                 "t0": now,
                 "repeat_at": None,
                 "repeat_interval": REPEAT_INTERVAL,
@@ -577,8 +792,9 @@ class RingDaemon:
             st = self.btn.pop(key, None)
             if not st:
                 return
-            if name == self.settings.get("mode_button") and not st["hold_fired"]:
-                action = self.current_mode().get("buttons", {}).get(name, "none")
+            pressed_name = st.get("name") or name
+            if pressed_name == self.settings.get("mode_button") and not st["hold_fired"]:
+                action = self.current_mode().get("buttons", {}).get(pressed_name, "none")
                 if action and action != "none":
                     self.perform(action)
 
@@ -679,9 +895,17 @@ class RingDaemon:
             self.state_dirty = True
             log("время ожидания определения кнопки истекло")
 
+        for fd, pkt in list(self._bursts.items()):
+            if now - pkt["last_t"] >= BURST_TIMEOUT:
+                info = self.devices.get(fd)
+                if info is not None:
+                    self._finish_burst(fd, info, now)
+                else:
+                    self._bursts.pop(fd, None)
+
         mode_btn = self.settings.get("mode_button")
         for key, st in list(self.btn.items()):
-            name = key_name(key[1])
+            name = st.get("name") or key_name(key[1])
             if name == mode_btn:
                 if not st["hold_fired"] and now - st["t0"] >= hold_s:
                     st["hold_fired"] = True
@@ -1172,6 +1396,7 @@ class RingDaemon:
             "learning": self.learn_until > now,
             "learned_key": self.learned_key,
             "learned_seq": self.learned_seq,
+            "recent_events": list(self.recent_events),
             "error": self.last_error,
         }
         try:
@@ -1272,6 +1497,8 @@ def main():
         return 0
     if "--check" in sys.argv:
         return run_diagnostics()
+    if "--monitor" in sys.argv:
+        return run_monitor()
     if InputDevice is None or UInput is None or ecodes is None:
         print("Ошибка: установите python-evdev (например: sudo pacman -S python-evdev / sudo apt install python3-evdev)", file=sys.stderr)
         return 1

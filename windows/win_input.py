@@ -1,6 +1,7 @@
 """win_input.py — нативный ввод и низкоуровневый перехват клавиш для Windows (Win32 API)."""
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 import sys
 import threading
@@ -196,6 +197,20 @@ if IS_WINDOWS:
             ("dwExtraInfo", ULONG_PTR),
         ]
 
+    WH_MOUSE_LL = 14
+    WM_MOUSEMOVE = 0x0200
+    WM_LBUTTONDOWN = 0x0201
+    WM_LBUTTONUP = 0x0202
+
+    class MSLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("pt", wintypes.POINT),
+            ("mouseData", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
     HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
     user32.CallNextHookEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
     user32.CallNextHookEx.restype = ctypes.c_ssize_t
@@ -241,6 +256,28 @@ def resolve_vk(name: str) -> int | None:
 
 def is_known_key(name: str) -> bool:
     return resolve_vk(name) is not None
+
+
+def resolve_hook_key_name(vk: int, scan: int = 0, flags: int = 0) -> str:
+    """Maps a Win32 WH_KEYBOARD_LL event to a stable key name without collapsing unmapped VKs."""
+    vk_i = int(vk)
+    scan_i = int(scan)
+    flags_i = int(flags)
+    if vk_i in (0x00, 0xFF) and scan_i > 0:
+        suffix = "_E" if (flags_i & 0x01) else ""
+        return f"SC_{scan_i:02X}{suffix}"
+    if vk_i == 0xE7 and scan_i > 0:
+        return f"SC_{scan_i:02X}"
+    return VK_TO_KEY.get(vk_i, f"VK_{vk_i:02X}")
+
+
+def classify_pointer_burst(dx: int, dy: int, threshold: int = 24) -> str:
+    """Classifies a TL-X1 left-button press+move+release burst into one of 5 D-pad signals."""
+    if abs(dx) < threshold and abs(dy) < threshold:
+        return "BTN_TLX1_CENTER"
+    if abs(dy) >= abs(dx):
+        return "BTN_TLX1_UP" if dy < 0 else "BTN_TLX1_DOWN"
+    return "BTN_TLX1_LEFT" if dx < 0 else "BTN_TLX1_RIGHT"
 
 
 def send_key_combo(key_names: list[str], hold_s: float = 0.03):
@@ -448,6 +485,7 @@ class KeyboardHook:
     def __init__(self, on_key_event):
         self.on_key_event = on_key_event
         self.error: str = ""
+        self.recent_events: deque[str] = deque(maxlen=20)
         self._thread: threading.Thread | None = None
         self._thread_id = 0
         self._started = threading.Event()
@@ -482,11 +520,18 @@ class KeyboardHook:
             if nCode >= 0:
                 info = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 vk = int(info.vkCode)
-                if info.dwExtraInfo != TLX1_MAGIC and vk not in (0xE5, 0xE7):
+                scan = int(info.scanCode)
+                flags = int(info.flags)
+                is_pure_ime_or_unicode = (vk == 0xE5 and scan == 0) or (vk == 0xE7 and scan == 0)
+                if info.dwExtraInfo != TLX1_MAGIC and not is_pure_ime_or_unicode:
                     is_down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
                     is_up = wParam in (WM_KEYUP, WM_SYSKEYUP)
                     if is_down or is_up:
-                        kname = VK_TO_KEY.get(vk, f"VK_{vk:02X}")
+                        kname = resolve_hook_key_name(vk, scan, flags)
+                        if is_down:
+                            self.recent_events.append(
+                                f"{time.strftime('%H:%M:%S')} KEY vk=0x{vk:02X} sc=0x{scan:02X} fl=0x{flags:02X} -> {kname}"
+                            )
                         try:
                             swallow = bool(self.on_key_event(kname, is_down))
                         except Exception:
@@ -500,6 +545,86 @@ class KeyboardHook:
         if not self._hook:
             err = ctypes.get_last_error()
             self.error = f"Не удалось установить перехват клавиш (Win32 код {err})"
+            self._running = False
+            self._started.set()
+            return
+        self._started.set()
+        msg = wintypes.MSG()
+        while self._running and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        if self._hook:
+            user32.UnhookWindowsHookEx(self._hook)
+            self._hook = None
+
+
+class PointerBurstObserver:
+    """Наблюдатель WH_MOUSE_LL для распознавания кнопок TL-X1, отправляемых как ЛКМ + сдвиг.
+
+    Никогда не блокирует реальные клики мыши (только классифицирует завершённый импульс).
+    """
+
+    def __init__(self, on_burst):
+        self.on_burst = on_burst
+        self.error: str = ""
+        self._thread: threading.Thread | None = None
+        self._thread_id = 0
+        self._started = threading.Event()
+        self._hook = None
+        self._proc = None
+        self._running = False
+        self._active = None
+
+    def start(self):
+        if not IS_WINDOWS or self._running:
+            return
+        self.error = ""
+        self._running = True
+        self._started.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        self._started.wait(timeout=1.5)
+
+    def stop(self):
+        self._running = False
+        self._active = None
+        self._started.wait(timeout=0.5)
+        if IS_WINDOWS and self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+        if self._thread:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+        self._thread_id = 0
+
+    def _loop(self):
+        self._thread_id = kernel32.GetCurrentThreadId()
+
+        def callback(nCode, wParam, lParam):
+            if nCode >= 0:
+                info = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                if info.dwExtraInfo != TLX1_MAGIC:
+                    now = time.monotonic()
+                    if wParam == WM_LBUTTONDOWN:
+                        self._active = (int(info.pt.x), int(info.pt.y), now)
+                    elif wParam == WM_LBUTTONUP and self._active is not None:
+                        sx, sy, t0 = self._active
+                        self._active = None
+                        duration = now - t0
+                        if duration <= 0.65:
+                            dx = int(info.pt.x) - sx
+                            dy = int(info.pt.y) - sy
+                            kname = classify_pointer_burst(dx, dy)
+                            try:
+                                self.on_burst(kname, f"dx={dx}, dy={dy}", duration)
+                            except Exception:
+                                pass
+            return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
+
+        self._proc = HOOKPROC(callback)
+        self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, None, 0)
+        if not self._hook:
+            err = ctypes.get_last_error()
+            self.error = f"Не удалось запустить наблюдатель мыши (Win32 код {err})"
             self._running = False
             self._started.set()
             return

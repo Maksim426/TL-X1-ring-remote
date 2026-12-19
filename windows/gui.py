@@ -212,6 +212,12 @@ class RingWindowsApp:
 
         ttk.Button(form, text="Тест", command=self._test_selected_action).pack(side="right")
 
+        self.dup_warn_lbl = tk.Label(
+            ed, text="", bg=self.SURFACE, fg="#F5B971", anchor="w", justify="left",
+            wraplength=620, font=("Segoe UI", 8),
+        )
+        self.dup_warn_lbl.pack(fill="x", pady=(6, 0))
+
     def _build_settings_tab(self):
         s_card = tk.Frame(self.tab_settings, bg=self.SURFACE, padx=16, pady=14, highlightthickness=1, highlightbackground=self.BORDER)
         s_card.pack(fill="x", pady=(8, 12))
@@ -221,6 +227,7 @@ class RingWindowsApp:
         self.var_autostart = tk.BooleanVar(value=bool(s.get("autostart", False)))
         self.var_notify = tk.BooleanVar(value=bool(s.get("notify", True)))
         self.var_scroll_inv = tk.BooleanVar(value=bool(s.get("scroll_invert", False)))
+        self.var_mouse_decode = tk.BooleanVar(value=bool(s.get("mouse_decode", False)))
         self.var_hold_ms = tk.StringVar(value=str(s.get("hold_ms", 700)))
         self.var_mode_btn = tk.StringVar(value=str(s.get("mode_button", "KEY_NEXTSONG")))
 
@@ -229,6 +236,7 @@ class RingWindowsApp:
             ("Запускать вместе с Windows (автозапуск в трее)", self.var_autostart),
             ("Показывать уведомления о смене режима", self.var_notify),
             ("Инвертировать прокрутку (для кнопок со скроллом)", self.var_scroll_inv),
+            ("Распознавать кнопки TL-X1, идущие как ЛКМ + сдвиг мыши", self.var_mouse_decode),
         ):
             ttk.Checkbutton(s_card, text=text, variable=var, command=self._apply_settings).pack(anchor="w", pady=3)
 
@@ -284,6 +292,25 @@ class RingWindowsApp:
                 fg="#111214" if is_sel else self.TEXT,
             )
         self._select_slot(self.sel_slot)
+        self._refresh_dup_warning()
+
+    def _refresh_dup_warning(self):
+        if not hasattr(self, "dup_warn_lbl"):
+            return
+        labels = {s: lbl for s, _, lbl, _, _ in C.PHYSICAL_SLOTS}
+        by_key: dict[str, list[str]] = {}
+        for slot, code in self.cfg["keymap"].items():
+            by_key.setdefault(code, []).append(labels.get(slot, slot))
+        dups = [(k, v) for k, v in by_key.items() if len(v) > 1]
+        if not dups:
+            self.dup_warn_lbl.configure(text="")
+            return
+        parts = [f"{k}: {', '.join(names)}" for k, names in dups]
+        self.dup_warn_lbl.configure(
+            text="Внимание — несколько кнопок используют один сигнал ("
+            + "; ".join(parts)
+            + "). Нажмите «Определить кнопку с пульта» или откройте «Диагностика»."
+        )
 
     def _update_param_state(self, preset: str):
         kind = self.preset_kinds.get(preset)
@@ -384,6 +411,15 @@ class RingWindowsApp:
                 self.service.update_config(self.cfg)
                 self.learn_btn.configure(text="Определить кнопку с пульта")
                 self._load_mode_page()
+                dup = next((s for s, k in self.cfg["keymap"].items() if s != slot and k == kname), None)
+                if dup:
+                    dup_lbl = next((lbl for s, _, lbl, _, _ in C.PHYSICAL_SLOTS if s == dup), dup)
+                    messagebox.showwarning(
+                        "Одинаковый сигнал",
+                        f"Пульт отправил сигнал {kname}, который уже назначен кнопке «{dup_lbl}».\n\n"
+                        "Если ваш TL-X1 отправляет кнопки как ЛКМ + сдвиг мыши, включите в настройках "
+                        "«Распознавать кнопки TL-X1, идущие как ЛКМ + сдвиг мыши» и повторите определение.",
+                    )
 
             self._enqueue_ui(ui_apply)
 
@@ -428,6 +464,7 @@ class RingWindowsApp:
         s["autostart"] = bool(self.var_autostart.get())
         s["notify"] = bool(self.var_notify.get())
         s["scroll_invert"] = bool(self.var_scroll_inv.get())
+        s["mouse_decode"] = bool(self.var_mouse_decode.get())
         s["mode_button"] = self.var_mode_btn.get().strip().upper()
         try:
             s["hold_ms"] = max(250, min(3000, int(self.var_hold_ms.get())))
@@ -523,6 +560,11 @@ class RingWindowsApp:
             f"Последнее событие: {self.service.last_event or '—'}",
             f"Системный трей: {'доступен' if HAVE_TRAY else 'недоступен'}",
         ]
+        raw_ev = list(getattr(self.service._hook, "recent_events", ()))[-10:]
+        if raw_ev:
+            lines.append("")
+            lines.append("Последние сырые сигналы клавиш:")
+            lines.extend(f"  {e}" for e in raw_ev)
         messagebox.showinfo("Диагностика TL-X1", "\n".join(lines))
 
     def _on_service_state(self, st: dict):

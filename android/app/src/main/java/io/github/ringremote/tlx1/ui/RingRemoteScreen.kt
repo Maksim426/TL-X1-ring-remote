@@ -69,6 +69,7 @@ fun RingRemoteScreen(
     val cfg by ConfigRepository.configFlow.collectAsState()
     val activeModeId by ConfigRepository.activeModeId.collectAsState()
     val lastEvent by ConfigRepository.lastEvent.collectAsState()
+    val recentEvents by ConfigRepository.recentEvents.collectAsState()
     val learningCallback by ConfigRepository.learningCallback.collectAsState()
 
     LaunchedEffect(learningCallback) {
@@ -302,6 +303,16 @@ fun RingRemoteScreen(
                                                     m.copy(buttons = mb)
                                                 }
                                                 val otherKeys = updatedKm.filterKeys { it != slotSnapshot }.values
+                                                if (learnedKey in otherKeys) {
+                                                    val dupSlot = updatedKm.entries.firstOrNull { it.key != slotSnapshot && it.value == learnedKey }?.key
+                                                    val dupLabel = physicalSlots.firstOrNull { it.slot == dupSlot }?.label ?: dupSlot ?: ""
+                                                    ConfigRepository.postEvent("Внимание: $learnedKey совпадает с «$dupLabel»")
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Одинаковый сигнал $learnedKey (как у «$dupLabel»)",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
                                                 val updatedSettings = if (oldKey != null && latest.settings.modeButton == oldKey && oldKey !in otherKeys) {
                                                     latest.settings.copy(modeButton = learnedKey)
                                                 } else {
@@ -336,6 +347,20 @@ fun RingRemoteScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Тест действия")
+                        }
+
+                        val dupGroups = cfg.keymap.entries
+                            .groupBy({ it.value }, { physicalSlots.firstOrNull { p -> p.slot == it.key }?.label ?: it.key })
+                            .filter { it.value.size > 1 }
+                        if (dupGroups.isNotEmpty()) {
+                            val summary = dupGroups.entries.joinToString("; ") { (k, names) -> "$k: ${names.joinToString(", ")}" }
+                            Text(
+                                "Внимание — несколько кнопок привязаны к одному сигналу ($summary). " +
+                                    "Откройте вкладку «Настройки», чтобы посмотреть журнал сигналов.",
+                                fontSize = 12.sp,
+                                color = RingMuted,
+                                modifier = Modifier.align(Alignment.Start)
+                            )
                         }
                     }
                 }
@@ -422,6 +447,20 @@ fun RingRemoteScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("Экспорт .toml")
+                            }
+                        }
+
+                        HorizontalDivider(color = RingBorder, modifier = Modifier.padding(vertical = 4.dp))
+                        Text("Журнал сигналов (последние нажатия)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RingText)
+                        if (recentEvents.isEmpty()) {
+                            Text(
+                                "Пока пусто — нажмите кнопки на пульте при включённой службе перехвата.",
+                                fontSize = 12.sp,
+                                color = RingMuted
+                            )
+                        } else {
+                            recentEvents.takeLast(10).reversed().forEach { line ->
+                                Text(line, fontSize = 12.sp, color = RingMuted)
                             }
                         }
                     }

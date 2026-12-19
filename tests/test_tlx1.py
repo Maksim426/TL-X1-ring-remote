@@ -646,6 +646,76 @@ class LinuxRingDaemonTests(unittest.TestCase):
         self.assertTrue(self.daemon._matches_prefix("ab shutter3 remote"))
         self.assertFalse(self.daemon._matches_prefix("Logitech MX Keys"))
 
+    def test_pointer_burst_abs_decodes_five_distinct_buttons(self):
+        info = self._dev_info(fd=20, role="keys")
+        info["has_rel_xy"] = False
+        info["has_abs_xy"] = True
+        cases = [
+            (0, -150, "BTN_TLX1_UP"),
+            (0, 150, "BTN_TLX1_DOWN"),
+            (-150, 0, "BTN_TLX1_LEFT"),
+            (150, 0, "BTN_TLX1_RIGHT"),
+            (5, -5, "BTN_TLX1_CENTER"),
+        ]
+        captured = []
+        t = 1.0
+        for dx, dy, expected in cases:
+            self.daemon.learn_until = t + 5.0
+            with redirect_stderr(io.StringIO()):
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), t)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), t + 0.01)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500), t + 0.01)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500 + dx), t + 0.05)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500 + dy), t + 0.05)
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), t + 0.08)
+            self.assertEqual(self.daemon.learned_key, expected)
+            captured.append(self.daemon.learned_key)
+            t += 1.0
+        self.assertEqual(len(set(captured)), 5)
+
+    def test_pointer_burst_rel_decodes_and_clears_on_syn_dropped(self):
+        info = self._dev_info(fd=21, role="keys")
+        info["has_rel_xy"] = True
+        info["has_abs_xy"] = False
+        actions = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+        self.daemon.current_mode()["buttons"]["BTN_TLX1_DOWN"] = "volume_down"
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=1), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_REL, code=1, value=40), 1.02)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=0), 1.05)
+        self.assertEqual(actions, ["volume_down"])
+
+        # SYN_DROPPED clears in-progress burst cleanly
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=1), 2.0)
+            self.assertIn(21, self.daemon._bursts)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=self.ec.SYN_DROPPED, value=0), 2.01)
+            self.assertNotIn(21, self.daemon._bursts)
+
+    def test_msc_scan_disambiguates_unknown_keys(self):
+        info = self._dev_info(fd=22, role="keys")
+        results = []
+        with redirect_stderr(io.StringIO()):
+            for idx, scan in enumerate((0x101, 0x102), start=1):
+                self.daemon.learn_until = float(idx) + 5.0
+                self.daemon.handle_event(info, SimpleNamespace(type=4, code=4, value=scan), float(idx))
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=240, value=1), float(idx) + 0.01)
+                results.append(self.daemon.learned_key)
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=240, value=0), float(idx) + 0.05)
+        self.assertEqual(results, ["KEY_SCAN_0101", "KEY_SCAN_0102"])
+
+        # Verify resolved name stays pinned in self.btn across release for mode_button
+        actions = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+        self.daemon.cfg["settings"]["mode_button"] = "KEY_SCAN_0202"
+        self.daemon.current_mode()["buttons"]["KEY_SCAN_0202"] = "media_next"
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=4, code=4, value=0x202), 10.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=240, value=1), 10.01)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=240, value=0), 10.10)
+        self.assertEqual(actions, ["media_next"])
+
 
 class WindowsServiceTests(unittest.TestCase):
     def setUp(self):
@@ -785,6 +855,34 @@ class WindowsServiceTests(unittest.TestCase):
         self.assertTrue(states)
         self.assertEqual(states[-1]["error"], "SetWindowsHookExW failed (err=5)")
 
+    def test_burst_event_learns_and_runs_mapped_action(self):
+        captured = []
+        self.svc.start_learn(captured.append)
+        self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+        time.sleep(0.05)
+        self.assertEqual(captured, ["BTN_TLX1_UP"])
+        self.assertTrue(self.svc.recent_events)
+
+        cfg = self.cfg_mod.default_config()
+        cfg["settings"]["mode_button"] = "SC_1E"
+        cfg["keymap"]["up"] = "BTN_TLX1_UP"
+        cfg["modes"][0]["buttons"]["BTN_TLX1_UP"] = "volume_up"
+        cfg["settings"]["mouse_decode"] = False
+        self.svc.update_config(cfg)
+        self.assertEqual(self.svc.cfg["settings"]["mode_button"], "SC_1E")
+
+        with patch.object(self.svc, "perform") as perf:
+            self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+            time.sleep(0.04)
+            perf.assert_not_called()
+
+        cfg["settings"]["mouse_decode"] = True
+        self.svc.update_config(cfg)
+        with patch.object(self.svc, "perform") as perf:
+            self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+            time.sleep(0.05)
+            perf.assert_called_once_with("volume_up")
+
 
 class WindowsInputModuleTests(unittest.TestCase):
     def setUp(self):
@@ -816,6 +914,17 @@ class WindowsInputModuleTests(unittest.TestCase):
             else:
                 sys.modules["hid"] = orig_hid
         self.assertEqual(devs, ["BLE TLX1 Shutter", "Consumer Control"])
+
+    def test_hook_key_scancode_fallback_and_pointer_burst(self):
+        self.assertEqual(self.wi.resolve_hook_key_name(0x00, 0x1E, 0), "SC_1E")
+        self.assertEqual(self.wi.resolve_hook_key_name(0xFF, 0x48, 1), "SC_48_E")
+        self.assertEqual(self.wi.resolve_hook_key_name(0xE7, 0x33, 0), "SC_33")
+        self.assertEqual(self.wi.resolve_hook_key_name(0xAF, 0x30, 1), "KEY_VOLUMEUP")
+        self.assertEqual(self.wi.classify_pointer_burst(0, -80), "BTN_TLX1_UP")
+        self.assertEqual(self.wi.classify_pointer_burst(0, 80), "BTN_TLX1_DOWN")
+        self.assertEqual(self.wi.classify_pointer_burst(-80, 0), "BTN_TLX1_LEFT")
+        self.assertEqual(self.wi.classify_pointer_burst(80, 0), "BTN_TLX1_RIGHT")
+        self.assertEqual(self.wi.classify_pointer_burst(5, -4), "BTN_TLX1_CENTER")
 
 
 if __name__ == "__main__":

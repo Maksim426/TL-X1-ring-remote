@@ -72,19 +72,27 @@ class RingAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val cfg = ConfigRepository.ensureLoaded(this)
-        val keyName = androidKeyToRingKey(event.keyCode) ?: return false
+        val keyName = androidKeyToRingKey(event.keyCode, event.scanCode) ?: return false
 
         // Защита от повторного перехвата программно инжектированных событий без физического устройства
         if (event.device == null && event.deviceId < 0) return false
 
+        val devName = event.device?.name ?: "unknown"
         val isTlx1Device = BluetoothMonitor.isTlx1DeviceName(event.device?.name)
         val isExternalDevice = event.device != null && !event.device!!.isVirtual &&
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || event.device!!.isExternal)
+
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            ConfigRepository.recordSignal("$devName: kc=${event.keyCode} sc=${event.scanCode} -> $keyName")
+        }
+
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && ConfigRepository.isLearning()) {
             if (isTlx1Device || isExternalDevice || keyName !in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
                 if (ConfigRepository.consumeLearning(keyName)) {
                     return true
                 }
+            } else {
+                ConfigRepository.postEvent("Пропущено ($devName не распознан как внешний): $keyName")
             }
         }
 
@@ -182,12 +190,12 @@ class RingAccessibilityService : AccessibilityService() {
             "key" -> when (rest.trim().uppercase()) {
                 "KEY_BACK", "KEY_ESC" -> performGlobalAction(GLOBAL_ACTION_BACK)
                 "KEY_HOMEPAGE", "KEY_HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                "KEY_ENTER" -> dispatchCenterPress()
+                "KEY_ENTER", "KEY_DPAD_CENTER" -> dispatchCenterPress()
                 "KEY_MENU" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
                 "KEY_VOLUMEUP" -> audioManager?.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
                 "KEY_VOLUMEDOWN" -> audioManager?.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
                 "KEY_MUTE" -> audioManager?.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
-                "KEY_PLAYPAUSE", "KEY_SPACE" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "KEY_PLAYPAUSE", "KEY_SPACE", "KEY_HEADSETHOOK" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                 "KEY_NEXTSONG" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
                 "KEY_PREVIOUSSONG" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                 "KEY_STOPCD" -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
@@ -264,13 +272,16 @@ class RingAccessibilityService : AccessibilityService() {
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun androidKeyToRingKey(code: Int): String? {
-        if (code <= 0 || code == KeyEvent.KEYCODE_UNKNOWN) return null
+    private fun androidKeyToRingKey(code: Int, scanCode: Int = 0): String? {
+        if (code <= 0 || code == KeyEvent.KEYCODE_UNKNOWN) {
+            return if (scanCode > 0) "KEY_SCAN_$scanCode" else null
+        }
         return when (code) {
             KeyEvent.KEYCODE_VOLUME_UP -> "KEY_VOLUMEUP"
             KeyEvent.KEYCODE_VOLUME_DOWN -> "KEY_VOLUMEDOWN"
             KeyEvent.KEYCODE_VOLUME_MUTE -> "KEY_MUTE"
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> "KEY_PLAYPAUSE"
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "KEY_PLAYPAUSE"
+            KeyEvent.KEYCODE_HEADSETHOOK -> "KEY_HEADSETHOOK"
             KeyEvent.KEYCODE_MEDIA_PLAY -> "KEY_PLAY"
             KeyEvent.KEYCODE_MEDIA_PAUSE -> "KEY_PAUSE"
             KeyEvent.KEYCODE_MEDIA_NEXT -> "KEY_NEXTSONG"
@@ -282,7 +293,8 @@ class RingAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_DPAD_DOWN -> "KEY_DOWN"
             KeyEvent.KEYCODE_DPAD_LEFT -> "KEY_LEFT"
             KeyEvent.KEYCODE_DPAD_RIGHT -> "KEY_RIGHT"
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "KEY_ENTER"
+            KeyEvent.KEYCODE_DPAD_CENTER -> "KEY_DPAD_CENTER"
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "KEY_ENTER"
             KeyEvent.KEYCODE_ESCAPE -> "KEY_ESC"
             KeyEvent.KEYCODE_SPACE -> "KEY_SPACE"
             KeyEvent.KEYCODE_TAB -> "KEY_TAB"

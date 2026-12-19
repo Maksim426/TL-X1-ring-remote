@@ -306,6 +306,7 @@ def default_config():
             "mode_button": "KEY_NEXTSONG",
             "hold_ms": 700,
             "scroll_invert": False,
+            "mouse_decode": False,
             "notify": True,
             "intercept_enabled": True,
             "autostart": False,
@@ -376,7 +377,7 @@ def normalize(cfg):
 
     mode_btn = str(settings.get("mode_button") or "").strip().upper()
     if mode_btn and mode_btn not in buttons:
-        if mode_btn.startswith(("KEY_", "BTN_", "VK_")):
+        if mode_btn.startswith(("KEY_", "BTN_", "VK_", "SC_")):
             buttons[mode_btn] = mode_btn
         else:
             mode_btn = "KEY_NEXTSONG"
@@ -385,7 +386,7 @@ def normalize(cfg):
         settings["hold_ms"] = max(250, min(3000, int(settings.get("hold_ms", 700))))
     except (TypeError, ValueError):
         settings["hold_ms"] = 700
-    for bk in ("scroll_invert", "notify", "intercept_enabled", "autostart"):
+    for bk in ("scroll_invert", "mouse_decode", "notify", "intercept_enabled", "autostart"):
         settings[bk] = bool(settings.get(bk, settings[bk]))
 
     raw_modes = cfg.get("modes")

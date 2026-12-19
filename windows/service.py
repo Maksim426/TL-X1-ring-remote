@@ -1,6 +1,7 @@
 """service.py — фоновый диспетчер режимов и действий TL-X1 Ring Remote для Windows."""
 from __future__ import annotations
 
+from collections import deque
 import os
 import shlex
 import subprocess
@@ -30,12 +31,15 @@ class WindowsRingService:
         self.mode_index = self._mode_index_by_id(self.cfg["settings"].get("default_mode", ""))
         self.devices: list[str] = []
         self.last_event = ""
+        self.recent_events: deque[str] = deque(maxlen=20)
         self.learn_callback = None
         self.learn_until = 0.0
         self._pressed: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._running = False
         self._hook = WI.KeyboardHook(self._on_key_event)
+        obs_cls = getattr(WI, "PointerBurstObserver", None)
+        self._mouse_obs = obs_cls(self._on_burst_event) if obs_cls is not None else None
         self._timer_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
 
@@ -70,6 +74,12 @@ class WindowsRingService:
             self.mode_index = self._mode_index_by_id(cur_id)
             if not self.settings.get("intercept_enabled", True):
                 self._pressed.clear()
+            want_mouse = bool(self.settings.get("mouse_decode", False))
+        if self._mouse_obs is not None and self._running:
+            if want_mouse:
+                self._mouse_obs.start()
+            else:
+                self._mouse_obs.stop()
         self._emit_state()
 
     def set_mode_by_id(self, mid: str):
@@ -104,6 +114,8 @@ class WindowsRingService:
             return
         self._running = True
         self._hook.start()
+        if self._mouse_obs is not None and self.settings.get("mouse_decode", False):
+            self._mouse_obs.start()
         self._timer_thread = threading.Thread(target=self._timer_loop, daemon=True)
         self._timer_thread.start()
         self._scan_thread = threading.Thread(target=self._scan_loop, daemon=True)
@@ -113,6 +125,8 @@ class WindowsRingService:
     def stop(self):
         self._running = False
         self._hook.stop()
+        if self._mouse_obs is not None:
+            self._mouse_obs.stop()
         with self._lock:
             self._pressed.clear()
             self.learn_callback = None
@@ -133,6 +147,7 @@ class WindowsRingService:
                         "devices": list(self.devices),
                         "connected": bool(self.devices),
                         "last_event": self.last_event,
+                        "recent_events": list(self.recent_events),
                         "learning": self.learn_callback is not None,
                         "error": getattr(self._hook, "error", ""),
                     }
@@ -220,6 +235,7 @@ class WindowsRingService:
                     entry["repeat_at"] = now + REPEAT_DELAY
                 self._pressed[kname] = entry
                 self.last_event = f"Кнопка {kname}"
+                self.recent_events.append(f"{time.strftime('%H:%M:%S')} {self.last_event}")
                 should_fire = kname != mode_btn
             else:
                 st = self._pressed.pop(kname, None)
@@ -230,6 +246,47 @@ class WindowsRingService:
         if should_fire:
             threading.Thread(target=self.perform, args=(action,), daemon=True).start()
         return True
+
+    def _on_burst_event(self, kname: str, detail: str, duration: float):
+        now = time.monotonic()
+        with self._lock:
+            if self.learn_callback is not None:
+                if self.learn_until and now >= self.learn_until:
+                    self.learn_callback = None
+                    self.learn_until = 0.0
+                else:
+                    cb = self.learn_callback
+                    self.learn_callback = None
+                    self.learn_until = 0.0
+                    self.last_event = f"Определена кнопка: {kname} ({detail})"
+                    self.recent_events.append(f"{time.strftime('%H:%M:%S')} {self.last_event}")
+
+                    def _finish_learn():
+                        try:
+                            cb(kname)
+                        finally:
+                            self._emit_state()
+
+                    threading.Thread(target=_finish_learn, daemon=True).start()
+                    return
+            if not self.settings.get("intercept_enabled", True):
+                return
+            if not self.settings.get("mouse_decode", False):
+                return
+            mode_btn = self.settings.get("mode_button", "")
+            mapped_keys = set(self.cfg["keymap"].values())
+            if kname not in mapped_keys and kname != mode_btn:
+                return
+            hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
+            self.last_event = f"Кнопка {kname} ({detail})"
+            self.recent_events.append(f"{time.strftime('%H:%M:%S')} {self.last_event}")
+            if kname == mode_btn and duration >= hold_s:
+                action = "mode:next"
+            else:
+                action = self.current_mode().get("buttons", {}).get(kname, "none")
+        self._emit_state()
+        if action and action != "none":
+            threading.Thread(target=self.perform, args=(action,), daemon=True).start()
 
     def perform(self, action: str):
         a = (action or "none").strip()

@@ -635,6 +635,7 @@ class RingApp(Adw.Application):
         self._dpad_slot = None
         self._learn_btn = None
         self._slot_title = None
+        self._dup_warn_lbl = None
         self.connect("activate", self.on_activate)
 
     def get_installed_apps(self, refresh: bool = False):
@@ -1126,8 +1127,13 @@ class RingApp(Adw.Application):
 
         self._slot_picker_holder = Gtk.Box(spacing=6)
         card.append(self._slot_picker_holder)
+        self._dup_warn_lbl = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self._dup_warn_lbl.add_css_class("warning")
+        self._dup_warn_lbl.add_css_class("caption")
+        card.append(self._dup_warn_lbl)
         page.append(card)
         self._select_slot("up")
+        self._refresh_dup_warning()
 
         g_mgmt = Adw.PreferencesGroup(title="Управление режимом")
         ar = Adw.ActionRow(title="Порядок и копирование")
@@ -1191,6 +1197,26 @@ class RingApp(Adw.Application):
         )
         picker.set_hexpand(True)
         self._slot_picker_holder.append(picker)
+        self._refresh_dup_warning()
+
+    def _refresh_dup_warning(self):
+        if self._dup_warn_lbl is None or not self.cfg:
+            return
+        by_key: dict[str, list[str]] = {}
+        labels = {s: lbl for s, _, _, lbl, _, _ in C.PHYSICAL_SLOTS}
+        for slot, code in self.cfg["keymap"].items():
+            by_key.setdefault(code, []).append(labels.get(slot, slot))
+        dups = [(k, v) for k, v in by_key.items() if len(v) > 1]
+        if not dups:
+            self._dup_warn_lbl.set_visible(False)
+            return
+        parts = [f"{k}: {', '.join(names)}" for k, names in dups]
+        self._dup_warn_lbl.set_text(
+            "Внимание — несколько кнопок привязаны к одному сигналу ("
+            + "; ".join(parts)
+            + "). Нажмите «Определить кнопку с пульта» или откройте Настройки → Диагностика."
+        )
+        self._dup_warn_lbl.set_visible(True)
 
     def _start_learn(self):
         if not self._dpad_slot:
@@ -1496,6 +1522,11 @@ class RingApp(Adw.Application):
             txt = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
         except Exception as e:
             txt = f"Не удалось выполнить диагностику: {e}"
+        st = C.read_state() or {}
+        rec = st.get("recent_events") or []
+        if rec:
+            txt += "\n\nПоследние сигналы демона:\n" + "\n".join(f"  {line}" for line in rec[-15:])
+        txt += f"\n\nЖивой просмотр сырых событий: {sys.executable} {ringd_py} --monitor"
 
         dlg = Gtk.Window(
             title="Диагностика TL-X1",
@@ -1806,9 +1837,12 @@ class RingApp(Adw.Application):
                     action_summary(self._dpad_mode["buttons"].get(new_key, "none"), self._app_names)
                 )
             if dup_slot:
-                self.set_subtitle(f"Привязано к {new_key} (совпадает со слотом {dup_slot})")
+                dup_label = self._dpad_cells.get(dup_slot, {}).get("label", dup_slot)
+                self.set_subtitle(f"Внимание: {new_key} совпадает с кнопкой «{dup_label}»!")
+                self._refresh_dup_warning()
             else:
                 self.set_subtitle(f"Кнопка привязана к {new_key}")
+                self._refresh_dup_warning()
         elif self._learn_slot and not st.get("learning") and (
             self._learn_seen_active or (time.monotonic() - self._learn_started_at > 2.5)
         ):
