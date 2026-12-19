@@ -24,13 +24,15 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Run Python unit tests
+      - name: Compile Python modules & run unit tests
         shell: pwsh
-        run: python -B tests/test_tlx1.py
+        run: |
+          python -B -m py_compile windows/config.py windows/win_input.py windows/service.py windows/gui.py windows/main.py tests/test_tlx1.py
+          python -B tests/test_tlx1.py
       - name: Build Windows Setup & portable .exe
         working-directory: windows
         shell: pwsh
-        run: .\build-exe.ps1 -Version 1.0.0
+        run: .\build-exe.ps1 -Version "1.0.${{ github.run_number }}"
       - uses: actions/upload-artifact@v7
         with:
           name: tl-x1-ring-remote-windows-exe

@@ -47,19 +47,21 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          trimmed="$(printf '%s' "${RELEASE_TAG}" | tr -d '[:space:]')"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             raw="${GITHUB_REF#refs/tags/v}"
             tag="${GITHUB_REF#refs/tags/}"
-          elif [[ -n "${RELEASE_TAG}" ]]; then
-            raw="${RELEASE_TAG#v}"
-            tag="v${raw}"
+          elif [[ -n "${trimmed}" ]]; then
+            raw="${trimmed#v}"
+            ver_tmp="$(printf '%s' "$raw" | tr -c '0-9A-Za-z.+~:-' '-' | sed 's/^-*//;s/-*$//')"
+            tag="v${ver_tmp:-1.0.${GITHUB_RUN_NUMBER}}"
           else
             raw="1.0.${GITHUB_RUN_NUMBER}"
             tag="v${raw}"
           fi
-          ver="$(printf '%s' "$raw" | tr -c '0-9A-Za-z.+~:-' '-')"
-          if [[ ! "$ver" =~ ^[0-9] ]]; then
-            ver="1.0.0~${ver}"
+          ver="$(printf '%s' "$raw" | tr -c '0-9A-Za-z.+~:-' '-' | sed 's/^-*//;s/-*$//')"
+          if [[ -z "$ver" || ! "$ver" =~ ^[0-9] ]]; then
+            ver="1.0.0~${ver:-${GITHUB_RUN_NUMBER}}"
           fi
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
@@ -69,7 +71,9 @@ jobs:
       - name: Shell syntax, Python compile & unit tests
         run: |
           bash -n linux/ring-remote linux/install.sh linux/uninstall.sh linux/build-deb.sh
-          python -m py_compile linux/config.py linux/ringd.py linux/gui.py windows/config.py windows/win_input.py windows/service.py windows/gui.py windows/main.py tests/test_tlx1.py
+          python -B -m py_compile linux/config.py linux/ringd.py linux/gui.py windows/config.py windows/win_input.py windows/service.py windows/gui.py windows/main.py tests/test_tlx1.py
+          python -B linux/ringd.py --version
+          python -B windows/main.py --version
           python -B tests/test_tlx1.py
 
   linux:
@@ -89,8 +93,12 @@ jobs:
         working-directory: linux
         run: |
           chmod +x build-deb.sh install.sh uninstall.sh ring-remote
+          rm -rf "$PWD/dist"
           ./build-deb.sh "${{ needs.test.outputs.version }}" "$PWD/dist"
-          cd dist && sha256sum * > SHA256SUMS-linux.txt
+          for inst in "$PWD/dist"/*-linux-installer.sh; do
+            "$inst" --help >/dev/null
+          done
+          cd dist && rm -f SHA256SUMS-linux.txt && sha256sum * > SHA256SUMS-linux.txt
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
@@ -158,9 +166,9 @@ jobs:
         working-directory: android
         run: |
           gradle --no-daemon assembleDebug -PversionName="${{ needs.test.outputs.version }}" -PversionCode="${{ needs.test.outputs.version_code }}"
-          mkdir -p dist
+          rm -rf dist && mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/TL-X1-RingRemote-Android.apk
-          cd dist && sha256sum TL-X1-RingRemote-Android.apk > SHA256SUMS-android.txt
+          cd dist && rm -f SHA256SUMS-android.txt && sha256sum TL-X1-RingRemote-Android.apk > SHA256SUMS-android.txt
 
       - name: Upload Android .apk artifact
         uses: actions/upload-artifact@v7
@@ -189,6 +197,9 @@ jobs:
           test -f release-assets/TL-X1-RingRemote-Setup-Windows.exe
           test -f release-assets/TL-X1-RingRemote-Windows.exe
           test -f release-assets/TL-X1-RingRemote-Android.apk
+          test -f release-assets/SHA256SUMS-linux.txt
+          test -f release-assets/SHA256SUMS-windows.txt
+          test -f release-assets/SHA256SUMS-android.txt
           ls release-assets/*.deb release-assets/*-linux-installer.sh release-assets/*.tar.gz
 
       - name: Create & Publish GitHub Release

@@ -85,6 +85,7 @@ REPEAT_DELAY = 0.42
 REPEAT_INTERVAL = 0.14
 REPEAT_KEY_INTERVAL = 0.08
 LEARN_TIMEOUT = 10.0
+NO_BTN_HID_TIMEOUT = 0.18
 HI_RES_STEP = 120
 
 _DESKTOP_FIELD_CODES = frozenset({
@@ -595,6 +596,15 @@ class RingDaemon:
             has_hires_wheel = ecodes.REL_WHEEL_HI_RES in rels
             has_hires_hwheel = ecodes.REL_HWHEEL_HI_RES in rels
             has_std_abs, has_mt_abs, has_abs_xy = _device_abs_flags(caps)
+            ev_abs = _ev_code("EV_ABS", 3)
+            abs_raw = caps.get(ev_abs, []) or ()
+            abs_codes_set = {item[0] if isinstance(item, (tuple, list)) else item for item in abs_raw}
+            key_codes_set = set(caps.get(ecodes.EV_KEY, []) or ())
+            has_hid_btn = (
+                _ev_code("BTN_TOUCH", 330) in key_codes_set
+                or _ev_code("BTN_LEFT", 272) in key_codes_set
+                or _ev_code("ABS_MT_TRACKING_ID", 57) in abs_codes_set
+            )
             self.tracked.add(ident)
             self.devices[dev.fd] = {
                 "dev": dev,
@@ -606,6 +616,7 @@ class RingDaemon:
                 "has_abs_xy": has_abs_xy,
                 "has_std_abs": has_std_abs,
                 "has_mt": has_mt_abs,
+                "has_hid_btn": has_hid_btn,
             }
             log(
                 f"подключено: {dev.name} ({path}, role={role}, "
@@ -664,8 +675,9 @@ class RingDaemon:
 
     def _resolve_tlx1_action(self, name: str) -> tuple[str, str]:
         mode_buttons = self.current_mode().get("buttons", {})
-        if name in mode_buttons:
-            return mode_buttons.get(name, "none"), name
+        act = mode_buttons.get(name, "none")
+        if act and act != "none":
+            return act, name
         slot = self._TLX1_FALLBACK_SLOT.get(name)
         if slot:
             slot_key = self.cfg.get("keymap", {}).get(slot) or C.DEFAULT_KEYMAP.get(slot, "")
@@ -673,12 +685,13 @@ class RingDaemon:
                 return mode_buttons.get(slot_key, "none"), slot_key
         return "none", name
 
-    def _hid_start_pkt(self, fd: int, now: float) -> dict:
+    def _hid_start_pkt(self, fd: int, now: float, has_btn: bool = True) -> dict:
         self._hid_released_in_frame.discard(fd)
         pend = self._hid_pending_abs.pop(fd, None) or [None, None]
         pkt = {
             "t0": now,
             "last_t": now,
+            "has_btn": has_btn,
             "first": [pend[0], pend[1]],
             "last": [pend[0], pend[1]],
             "zero_pending": [False, False],
@@ -756,7 +769,9 @@ class RingDaemon:
         key = (fd, btn_name)
         mode_btn = self.settings.get("mode_button")
         action, eff_name = self._resolve_tlx1_action(btn_name)
-        is_mode_btn = (btn_name == mode_btn) or (eff_name == mode_btn)
+        slot = self._TLX1_FALLBACK_SLOT.get(btn_name)
+        slot_key = (self.cfg.get("keymap", {}).get(slot) or C.DEFAULT_KEYMAP.get(slot, "")) if slot else ""
+        is_mode_btn = bool(mode_btn) and (btn_name == mode_btn or eff_name == mode_btn or slot_key == mode_btn)
         suffix = f" ({detail})" if detail else ""
 
         if val == 1:
@@ -849,10 +864,15 @@ class RingDaemon:
             v = int(ev.value)
             pkt = self._hid_ptr.get(fd)
             if pkt is None:
-                if fd not in self._hid_released_in_frame:
-                    pend = self._hid_pending_abs.setdefault(fd, [None, None])
-                    pend[axis] = v
-                return
+                if not info.get("has_hid_btn", True):
+                    if v == 0:
+                        return
+                    pkt = self._hid_start_pkt(fd, now, has_btn=False)
+                else:
+                    if fd not in self._hid_released_in_frame:
+                        pend = self._hid_pending_abs.setdefault(fd, [None, None])
+                        pend[axis] = v
+                    return
             if pkt["fired"] is not None:
                 pkt["last_t"] = now
                 return
@@ -1088,6 +1108,14 @@ class RingDaemon:
 
     def process_timers(self, now):
         hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
+
+        for fd, pkt in list(self._hid_ptr.items()):
+            if not pkt.get("has_btn", True) and now - pkt.get("last_t", now) >= NO_BTN_HID_TIMEOUT:
+                info = self.devices.get(fd)
+                if info:
+                    self._hid_release_pkt(info, now)
+                else:
+                    self._hid_ptr.pop(fd, None)
 
         if self.learn_until and now >= self.learn_until:
             self.learn_until = 0.0

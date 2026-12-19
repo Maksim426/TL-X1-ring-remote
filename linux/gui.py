@@ -1517,7 +1517,18 @@ class RingApp(Adw.Application):
         g1.add(d_row)
         page.append(g1)
 
-        g2 = Adw.PreferencesGroup(title="Прокрутка (для кнопок со скроллом)")
+        g2 = Adw.PreferencesGroup(
+            title="Направления кнопок и прокрутка",
+            description="Если перепутаны влево/вправо или вверх/вниз на HID-ревизии TL-X1",
+        )
+        ix_row = Adw.SwitchRow(title="Поменять местами ◄ и ► (HID)", active=bool(s.get("hid_invert_x", False)))
+        ix_row.connect("notify::active", lambda r, _: (s.__setitem__("hid_invert_x", bool(r.get_active())), self.schedule_save()))
+        g2.add(ix_row)
+
+        iy_row = Adw.SwitchRow(title="Поменять местами ▲ и ▼ (HID)", active=bool(s.get("hid_invert_y", False)))
+        iy_row.connect("notify::active", lambda r, _: (s.__setitem__("hid_invert_y", bool(r.get_active())), self.schedule_save()))
+        g2.add(iy_row)
+
         i_row = Adw.SwitchRow(title="Инвертировать прокрутку", active=bool(s.get("scroll_invert", False)))
         i_row.connect("notify::active", lambda r, _: (s.__setitem__("scroll_invert", bool(r.get_active())), self.schedule_save()))
         g2.add(i_row)
@@ -1564,23 +1575,31 @@ class RingApp(Adw.Application):
         self._set_page(self._wrap(page))
 
     def _show_diagnostics(self):
-        ringd_py = Path(__file__).resolve().parent / "ringd.py"
-        try:
-            r = subprocess.run(
-                [sys.executable, str(ringd_py), "--check"],
-                capture_output=True,
-                text=True,
-                timeout=4.0,
-            )
-            txt = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
-        except Exception as e:
-            txt = f"Не удалось выполнить диагностику: {e}"
-        st = C.read_state() or {}
-        rec = st.get("recent_events") or []
-        if rec:
-            txt += "\n\nПоследние сигналы демона:\n" + "\n".join(f"  {line}" for line in rec[-15:])
-        txt += f"\n\nЖивой просмотр сырых событий: {sys.executable} {ringd_py} --monitor"
+        import threading
 
+        ringd_py = Path(__file__).resolve().parent / "ringd.py"
+
+        def worker():
+            try:
+                r = subprocess.run(
+                    [sys.executable, str(ringd_py), "--check"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                )
+                txt = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
+            except Exception as e:
+                txt = f"Не удалось выполнить диагностику: {e}"
+            st = C.read_state() or {}
+            rec = st.get("recent_events") or []
+            if rec:
+                txt += "\n\nПоследние сигналы демона:\n" + "\n".join(f"  {line}" for line in rec[-15:])
+            txt += f"\n\nЖивой просмотр сырых событий: {sys.executable} {ringd_py} --monitor"
+            GLib.idle_add(self._present_diagnostics_dialog, txt.strip())
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _present_diagnostics_dialog(self, txt: str):
         dlg = Gtk.Window(
             title="Диагностика TL-X1",
             transient_for=self.win,
@@ -1590,7 +1609,7 @@ class RingApp(Adw.Application):
         )
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=14, margin_bottom=14, margin_start=14, margin_end=14)
         tv = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        tv.get_buffer().set_text(txt.strip())
+        tv.get_buffer().set_text(txt)
         sw = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         sw.set_child(tv)
         root.append(sw)
@@ -1599,6 +1618,7 @@ class RingApp(Adw.Application):
         root.append(cb)
         dlg.set_content(root)
         dlg.present()
+        return False
 
     def _svc(self, *args):
         import threading
@@ -1892,7 +1912,7 @@ class RingApp(Adw.Application):
             self._learn_slot = None
             self._learn_seen_active = False
             self._learn_started_at = 0.0
-            if new_key in C.FORBIDDEN_MODE_BUTTONS:
+            if new_key in C.FORBIDDEN_MODE_BUTTONS or new_key.startswith("BTN_TOOL_"):
                 if self._learn_btn is not None:
                     self._learn_btn.set_label("Определить кнопку с пульта")
                 self.set_subtitle(f"Сигнал {new_key} запрещён для привязки — нажмите кнопку заново")

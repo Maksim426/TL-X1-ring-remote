@@ -878,6 +878,47 @@ class LinuxRingDaemonTests(unittest.TestCase):
             self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 1.80)
             self.assertEqual(actions, ["mode:next"])  # release does NOT trigger short action after hold
 
+    def test_hid_pointer_fallback_none_explicit_mode_btn_and_no_btn_timeout(self):
+        info = self._dev_info(fd=24, role="hid_pointer")
+        info["has_mt"] = False
+        actions: list[str] = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+
+        # Explicit "TLX1_UP": "none" still falls back to keymap["up"] ("volume_up")
+        self.daemon.current_mode()["buttons"]["TLX1_UP"] = "none"
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=580), 1.01)  # dy=+80 -> TLX1_UP
+            self.assertEqual(actions, ["volume_up"])
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 1.05)
+
+        # Explicit TLX1_RIGHT bind still honors mode_button = KEY_NEXTSONG (keymap["right"]) on hold
+        actions.clear()
+        self.daemon.cfg["settings"]["mode_button"] = "KEY_NEXTSONG"
+        self.daemon.cfg["settings"]["hold_ms"] = 500
+        self.daemon.current_mode()["buttons"]["TLX1_RIGHT"] = "window:next"
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 2.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), 2.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=400), 2.01)  # dx=-100 -> TLX1_RIGHT
+            self.assertEqual(actions, [])
+            self.daemon.process_timers(2.6)
+            self.assertEqual(actions, ["mode:next"])
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 2.7)
+            self.assertEqual(actions, ["mode:next"])
+
+        # Buttonless ABS-only HID bursts (has_hid_btn=False) open without BTN_TOUCH and finalize on timeout
+        actions.clear()
+        info_nobtn = self._dev_info(fd=26, role="hid_pointer")
+        info_nobtn["has_mt"] = False
+        info_nobtn["has_hid_btn"] = False
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info_nobtn, SimpleNamespace(type=3, code=0, value=1000), 5.0)
+            self.daemon.handle_event(info_nobtn, SimpleNamespace(type=3, code=1, value=1000), 5.0)
+            self.daemon.process_timers(5.25)  # >= NO_BTN_HID_TIMEOUT
+        self.assertEqual(actions, ["media_play_pause"])
+
     def test_msc_scan_disambiguates_unknown_keys(self):
         info = self._dev_info(fd=23, role="keys")
         results = []

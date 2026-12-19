@@ -27,14 +27,19 @@ jobs:
       - name: Validate scripts, Python modules & unit tests
         run: |
           bash -n linux/ring-remote linux/install.sh linux/uninstall.sh linux/build-deb.sh
-          python -m py_compile linux/config.py linux/ringd.py linux/gui.py tests/test_tlx1.py
+          python -B -m py_compile linux/config.py linux/ringd.py linux/gui.py tests/test_tlx1.py
+          python -B linux/ringd.py --version
           python -B tests/test_tlx1.py
       - name: Build Linux packages (.deb + .sh installer + .tar.gz)
         working-directory: linux
         run: |
           chmod +x build-deb.sh install.sh uninstall.sh ring-remote
-          ./build-deb.sh 1.0.0 "$PWD/dist"
-          cd dist && sha256sum * > SHA256SUMS-linux.txt
+          rm -rf "$PWD/dist"
+          ./build-deb.sh "1.0.${{ github.run_number }}" "$PWD/dist"
+          for inst in "$PWD/dist"/*-linux-installer.sh; do
+            "$inst" --help >/dev/null
+          done
+          cd dist && rm -f SHA256SUMS-linux.txt && sha256sum * > SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@v7
         with:
           name: tl-x1-ring-remote-linux
