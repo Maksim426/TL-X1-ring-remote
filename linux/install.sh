@@ -98,9 +98,19 @@ if [[ "$WITH_UDEV" -eq 1 ]]; then
   fi
 fi
 
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/ring-remote-daemon.lock"
+if [[ -f "$LOCK_FILE" ]]; then
+  OLD_PID="$(tr -cd '0-9' < "$LOCK_FILE" 2>/dev/null || true)"
+  if [[ -n "$OLD_PID" && -r "/proc/$OLD_PID/cmdline" ]] && grep -qa "ringd.py" "/proc/$OLD_PID/cmdline" 2>/dev/null; then
+    kill -TERM "$OLD_PID" >/dev/null 2>&1 || true
+    sleep 0.3
+  fi
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
-  systemctl --user enable --now ring-remote.service >/dev/null 2>&1 || true
+  systemctl --user enable ring-remote.service >/dev/null 2>&1 || true
+  systemctl --user restart ring-remote.service >/dev/null 2>&1 || systemctl --user start ring-remote.service >/dev/null 2>&1 || true
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then

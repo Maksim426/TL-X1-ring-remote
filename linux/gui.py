@@ -635,6 +635,7 @@ class RingApp(Adw.Application):
         self._dpad_slot = None
         self._learn_btn = None
         self._slot_title = None
+        self._dup_warn_box = None
         self._dup_warn_lbl = None
         self.connect("activate", self.on_activate)
 
@@ -1127,10 +1128,17 @@ class RingApp(Adw.Application):
 
         self._slot_picker_holder = Gtk.Box(spacing=6)
         card.append(self._slot_picker_holder)
-        self._dup_warn_lbl = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self._dup_warn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, visible=False)
+        self._dup_warn_lbl = Gtk.Label(xalign=0, hexpand=True, wrap=True)
         self._dup_warn_lbl.add_css_class("warning")
         self._dup_warn_lbl.add_css_class("caption")
-        card.append(self._dup_warn_lbl)
+        reset_km_btn = Gtk.Button(label="Сбросить коды", valign=Gtk.Align.CENTER)
+        reset_km_btn.add_css_class("flat")
+        reset_km_btn.set_tooltip_text("Вернуть стандартные коды 7 кнопок TL-X1")
+        reset_km_btn.connect("clicked", lambda *_: self._reset_keymap_to_defaults())
+        self._dup_warn_box.append(self._dup_warn_lbl)
+        self._dup_warn_box.append(reset_km_btn)
+        card.append(self._dup_warn_box)
         page.append(card)
         self._select_slot("up")
         self._refresh_dup_warning()
@@ -1183,10 +1191,8 @@ class RingApp(Adw.Application):
         self._slot_title.set_text(f"Кнопка: {lbl}  [{ev_key}]")
         self._learn_btn.set_label("Определить кнопку с пульта")
 
-        def on_ch(raw: str, s=slot):
-            cell = self._dpad_cells.get(s)
-            if cell is not None:
-                cell["summary"].set_text(action_summary(raw, self._app_names))
+        def on_ch(_raw: str):
+            self._refresh_all_slot_cells()
 
         picker = ActionPicker(
             self,
@@ -1197,10 +1203,22 @@ class RingApp(Adw.Application):
         )
         picker.set_hexpand(True)
         self._slot_picker_holder.append(picker)
+        self._refresh_all_slot_cells()
         self._refresh_dup_warning()
 
+    def _refresh_all_slot_cells(self):
+        if not self.cfg or not getattr(self, "_dpad_mode", None):
+            return
+        km = self.cfg.get("keymap", {})
+        btns = self._dpad_mode.get("buttons", {})
+        for slot, cell in self._dpad_cells.items():
+            ev_key = km.get(slot, "")
+            lbl = cell["label"]
+            cell["btn"].set_tooltip_text(f"{lbl} ({ev_key})")
+            cell["summary"].set_text(action_summary(btns.get(ev_key, "none"), self._app_names))
+
     def _refresh_dup_warning(self):
-        if self._dup_warn_lbl is None or not self.cfg:
+        if self._dup_warn_box is None or self._dup_warn_lbl is None or not self.cfg:
             return
         by_key: dict[str, list[str]] = {}
         labels = {s: lbl for s, _, _, lbl, _, _ in C.PHYSICAL_SLOTS}
@@ -1208,15 +1226,33 @@ class RingApp(Adw.Application):
             by_key.setdefault(code, []).append(labels.get(slot, slot))
         dups = [(k, v) for k, v in by_key.items() if len(v) > 1]
         if not dups:
-            self._dup_warn_lbl.set_visible(False)
+            self._dup_warn_box.set_visible(False)
             return
         parts = [f"{k}: {', '.join(names)}" for k, names in dups]
         self._dup_warn_lbl.set_text(
-            "Внимание — несколько кнопок привязаны к одному сигналу ("
+            "Несколько кнопок привязаны к одному сигналу ("
             + "; ".join(parts)
-            + "). Нажмите «Определить кнопку с пульта» или откройте Настройки → Диагностика."
+            + "). Нажмите «Определить кнопку с пульта» для каждой или «Сбросить коды»."
         )
-        self._dup_warn_lbl.set_visible(True)
+        self._dup_warn_box.set_visible(True)
+
+    def _reset_keymap_to_defaults(self):
+        if not self.cfg:
+            return
+        self.cfg["keymap"] = dict(C.DEFAULT_KEYMAP)
+        for k, v in C.BUTTON_LABELS.items():
+            self.cfg["buttons"].setdefault(k, v)
+        if self.cfg["settings"].get("mode_button") not in self.cfg["keymap"].values():
+            self.cfg["settings"]["mode_button"] = C.DEFAULT_KEYMAP["right"]
+        self.cfg = C.normalize(self.cfg)
+        try:
+            self._save_config_guarded()
+            C.send_cmd({"cmd": "reload"})
+        except Exception as e:
+            self.set_subtitle(f"Ошибка сохранения: {e}")
+            return
+        self.show_mode(self.sel_mode)
+        self.set_subtitle("Коды кнопок сброшены к стандартным")
 
     def _start_learn(self):
         if not self._dpad_slot:
@@ -1437,7 +1473,10 @@ class RingApp(Adw.Application):
         s = self.cfg["settings"]
 
         g1 = Adw.PreferencesGroup(title="Переключение режимов")
-        btn_opts = [("", "— выключено —")] + list(self.cfg["buttons"].items())
+        btn_opts = [("", "— выключено —")] + [
+            (c, lbl) for c, lbl in self.cfg["buttons"].items()
+            if c not in C.FORBIDDEN_MODE_BUTTONS
+        ]
         mb_ids = [c for c, _ in btn_opts]
         mb_row = Adw.ComboRow(title="Кнопка смены режима (долгое удержание)")
         mb_row.set_model(Gtk.StringList.new([lbl for _, lbl in btn_opts]))
@@ -1489,9 +1528,23 @@ class RingApp(Adw.Application):
         page.append(g2)
 
         g3 = Adw.PreferencesGroup(title="Работа в фоне (systemd --user)")
-        dm_entry = Adw.EntryRow(title="Фильтр имени устройства (необязательно, например TL-X1)")
+        dm_entry = Adw.EntryRow(title="Фильтр имени устройства (от 3 символов, например TL-X1)")
         dm_entry.set_text(str(s.get("device_match") or ""))
-        dm_entry.connect("notify::text", lambda r, _: (s.__setitem__("device_match", r.get_text().strip()), self.schedule_save()))
+        dm_apply_btn = Gtk.Button(label="Применить", valign=Gtk.Align.CENTER)
+
+        def apply_dm(*_):
+            val = dm_entry.get_text().strip()
+            if val and len(val) < 3:
+                self.set_subtitle("Фильтр имени: введите минимум 3 символа или очистите поле")
+                return
+            s["device_match"] = val
+            self.schedule_save()
+            C.send_cmd({"cmd": "reload"})
+            self.set_subtitle("Фильтр устройства применён" if val else "Фильтр устройства сброшен")
+
+        dm_apply_btn.connect("clicked", apply_dm)
+        dm_entry.connect("entry-activated", apply_dm)
+        dm_entry.add_suffix(dm_apply_btn)
         g3.add(dm_entry)
         sr = Adw.ActionRow(title="ring-remote.service", subtitle=f"Версия {C.VERSION} · демон работает даже когда окно закрыто")
         bb = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
@@ -1572,6 +1625,8 @@ class RingApp(Adw.Application):
         threading.Thread(target=worker, daemon=True).start()
 
     def _start_daemon_now(self):
+        import os
+        import signal
         import threading
 
         ringd_py = Path(__file__).resolve().parent / "ringd.py"
@@ -1580,16 +1635,29 @@ class RingApp(Adw.Application):
         def worker():
             msg = "Демон запущен"
             started = False
-            try:
-                r = subprocess.run(
-                    ["systemctl", "--user", "start", "ring-remote.service"],
-                    capture_output=True,
-                    text=True,
-                    timeout=4.0,
-                )
-                started = r.returncode == 0
-            except Exception:
-                started = False
+            st = C.read_state() or {}
+            old_pid = st.get("pid")
+            old_ver = str(st.get("version") or "")
+            if old_ver and old_ver != C.VERSION and isinstance(old_pid, int) and old_pid > 0:
+                try:
+                    os.kill(old_pid, signal.SIGTERM)
+                    time.sleep(0.25)
+                except OSError:
+                    pass
+            # Пробуем перезапустить локальный ringd если systemd указывает на старую установленную копию
+            installed_ringd = Path.home() / ".local" / "share" / "ring-remote" / "ringd.py"
+            use_systemd = (ringd_py.resolve() == installed_ringd.resolve()) or Path("/usr/share/ring-remote/ringd.py").resolve() == ringd_py.resolve()
+            if use_systemd:
+                try:
+                    r = subprocess.run(
+                        ["systemctl", "--user", "restart", "ring-remote.service"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4.0,
+                    )
+                    started = r.returncode == 0
+                except Exception:
+                    started = False
             if not started:
                 try:
                     subprocess.Popen(
@@ -1780,10 +1848,19 @@ class RingApp(Adw.Application):
             if self._config_error:
                 msg = f"○ {self._config_error} (сделаем .bak при сохранении)"
             self.status_label.set_text(msg)
+            self.start_daemon_btn.set_label("Запустить демон")
             self.start_daemon_btn.set_visible(True)
             return True
 
-        self.start_daemon_btn.set_visible(False)
+        daemon_ver = str(st.get("version") or "")
+        if daemon_ver and daemon_ver != C.VERSION:
+            self.status_label.set_text(
+                f"⚠ Запущен старый демон v{daemon_ver} (интерфейс v{C.VERSION}) — нажмите «Перезапустить демон»"
+            )
+            self.start_daemon_btn.set_label("Перезапустить демон")
+            self.start_daemon_btn.set_visible(True)
+        else:
+            self.start_daemon_btn.set_visible(False)
         mid = st.get("mode_id") or ""
         if mid and mid != self.active_mode_id:
             self.active_mode_id = mid
@@ -1791,7 +1868,9 @@ class RingApp(Adw.Application):
             self._refresh_active_dots()
 
         err = st.get("error") or ""
-        if err:
+        if daemon_ver and daemon_ver != C.VERSION:
+            pass
+        elif err:
             self.status_label.set_text(f"○ Ошибка демона: {err}")
         elif not st.get("connected"):
             self.status_label.set_text("◌ Демон в фоне, пульт TL-X1 не виден (нажмите кнопку на пульте или проверьте Bluetooth/фильтр)")
@@ -1808,17 +1887,22 @@ class RingApp(Adw.Application):
 
         if self._learn_slot and lseq != self._last_learned_seq and st.get("learned_key"):
             self._last_learned_seq = lseq
-            new_key = st["learned_key"]
+            new_key = str(st["learned_key"]).strip().upper()
             slot = self._learn_slot
             self._learn_slot = None
             self._learn_seen_active = False
             self._learn_started_at = 0.0
+            if new_key in C.FORBIDDEN_MODE_BUTTONS:
+                if self._learn_btn is not None:
+                    self._learn_btn.set_label("Определить кнопку с пульта")
+                self.set_subtitle(f"Сигнал {new_key} запрещён для привязки — нажмите кнопку заново")
+                return True
             old_key = self.cfg["keymap"][slot]
             dup_slot = next((s for s, k in self.cfg["keymap"].items() if s != slot and k == new_key), None)
             self.cfg["keymap"][slot] = new_key
             if slot in self._dpad_cells:
                 self.cfg["buttons"].setdefault(new_key, self._dpad_cells[slot]["label"])
-            if self.cfg["settings"].get("mode_button") == old_key and not dup_slot:
+            if self.cfg["settings"].get("mode_button") == old_key and not dup_slot and new_key not in C.FORBIDDEN_MODE_BUTTONS:
                 self.cfg["settings"]["mode_button"] = new_key
             for m in self.cfg["modes"]:
                 if new_key not in m["buttons"] or m["buttons"][new_key] == "none":
@@ -1833,9 +1917,7 @@ class RingApp(Adw.Application):
                 self.set_subtitle(f"Ошибка сохранения: {e}")
             if slot in self._dpad_cells:
                 self._select_slot(slot)
-                self._dpad_cells[slot]["summary"].set_text(
-                    action_summary(self._dpad_mode["buttons"].get(new_key, "none"), self._app_names)
-                )
+                self._refresh_all_slot_cells()
             if dup_slot:
                 dup_label = self._dpad_cells.get(dup_slot, {}).get("label", dup_slot)
                 self.set_subtitle(f"Внимание: {new_key} совпадает с кнопкой «{dup_label}»!")

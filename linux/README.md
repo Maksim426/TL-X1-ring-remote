@@ -13,7 +13,7 @@
 - **Надёжный перехват**: исключение собственных виртуальных устройств `uinput`, сброс залипших клавиш по `SYN_DROPPED` / отключению / завершению, refcount удержаний, очередь IPC (`CMD_DIR`).
 - **Своя команда `exec:`**: простая однострочная строка ввода терминальной команды с кнопкой «Тест».
 - **Универсальные fallback**: кроме Hyprland + Caelestia работают `pactl` (громкость), `ydotool`/`xdotool` (текст), `Alt+Tab` / `Alt+F4` / `F11` (окна).
-- **Диагностика**: `python3 ringd.py --check` и кнопка «Диагностика» в Настройках.
+- **Диагностика и монитор**: `python3 ringd.py --check`, `python3 ringd.py --monitor` (печать сырых `EV_KEY`/`EV_ABS`/`EV_REL`) и кнопка «Диагностика» в Настройках.
 
 ## Быстрая установка
 
@@ -45,5 +45,6 @@ systemctl --user enable --now ring-remote.service
 
 - Графический редактор: `ring-remote` (или «Пульт TL-X1» в меню приложений)
 - Диагностика: `ringd --check` или `python3 ~/.local/share/ring-remote/ringd.py --check`
+- Сырые события: `ringd --monitor` или `python3 ~/.local/share/ring-remote/ringd.py --monitor`
 - Логи демона: `journalctl --user -u ring-remote.service -f`
 - Конфиг: `~/.config/ring-remote/config.toml` (общий формат для Linux, Windows и Android)

@@ -2,7 +2,9 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$HOME/.local/share/ring-remote"
-if [[ -f "$APP_DIR/gui.py" ]]; then
+if [[ "$SCRIPT_DIR" != "$HOME/.local/bin" && -f "$SCRIPT_DIR/gui.py" ]]; then
+  exec python3 "$SCRIPT_DIR/gui.py" "$@"
+elif [[ -f "$APP_DIR/gui.py" ]]; then
   exec python3 "$APP_DIR/gui.py" "$@"
 elif [[ -f "$SCRIPT_DIR/gui.py" ]]; then
   exec python3 "$SCRIPT_DIR/gui.py" "$@"

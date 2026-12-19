@@ -52,6 +52,8 @@ def _make_fake_evdev():
         BTN_MIDDLE=274,
         BTN_SIDE=275,
         BTN_EXTRA=276,
+        BTN_TOOL_FINGER=325,
+        BTN_TOUCH=330,
         KEY_ESC=1,
         KEY_1=2,
         KEY_2=3,
@@ -361,6 +363,54 @@ class ConfigCommonTests(unittest.TestCase):
                 self.assertEqual(self.linux_cfg.pop_cmds(), [])
                 self.assertFalse(cmd_path.exists())
 
+    def test_duplicate_btn_touch_and_forbidden_mode_button_auto_repair(self):
+        broken = {
+            "settings": {"mode_button": "BTN_TOUCH", "default_mode": "media"},
+            "keymap": {
+                "up": "BTN_TOUCH",
+                "left": "BTN_TOOL_FINGER",
+                "center": "KEY_PLAYPAUSE",
+                "right": "BTN_TOUCH",
+                "down": "BTN_TOUCH",
+                "power": "KEY_POWER",
+                "camera": "KEY_CAMERA",
+            },
+            "buttons": {"BTN_TOUCH": "Вверх", "BTN_TOOL_FINGER": "Влево", "KEY_PLAYPAUSE": "Центр (♡)"},
+            "modes": [
+                {
+                    "id": "media",
+                    "name": "Медиа",
+                    "icon": "audio-headphones-symbolic",
+                    "buttons": {"BTN_TOUCH": "scroll:up:1", "KEY_PLAYPAUSE": "media_play_pause"},
+                }
+            ],
+        }
+        for mod in (self.linux_cfg, self.win_cfg):
+            repaired = mod.normalize(broken)
+            km = repaired["keymap"]
+            self.assertEqual(km["up"], "TLX1_UP")
+            self.assertEqual(km["left"], "TLX1_LEFT")
+            self.assertEqual(km["right"], "TLX1_RIGHT")
+            self.assertEqual(km["down"], "TLX1_DOWN")
+            self.assertEqual(km["center"], "KEY_PLAYPAUSE")
+            self.assertEqual(km["camera"], "KEY_CAMERA")
+            self.assertEqual(repaired["settings"]["mode_button"], "KEY_NEXTSONG")
+            self.assertNotIn("BTN_TOUCH", repaired["buttons"])
+            self.assertNotIn("BTN_TOOL_FINGER", repaired["buttons"])
+            btns = repaired["modes"][0]["buttons"]
+            self.assertEqual(btns["TLX1_UP"], "volume_up")
+            self.assertEqual(btns["TLX1_DOWN"], "volume_down")
+            self.assertEqual(btns["TLX1_LEFT"], "media_prev")
+            self.assertEqual(btns["TLX1_RIGHT"], "media_next")
+            self.assertEqual(btns["KEY_PLAYPAUSE"], "media_play_pause")
+
+        # BTN_TOOL_FINGER as mode_button also resets to KEY_NEXTSONG
+        for mod in (self.linux_cfg, self.win_cfg):
+            c2 = mod.normalize({"settings": {"mode_button": "BTN_TOOL_FINGER"}})
+            self.assertEqual(c2["settings"]["mode_button"], "KEY_NEXTSONG")
+            c3 = mod.normalize({"settings": {"mode_button": "BTN_TLX1_RIGHT"}})
+            self.assertEqual(c3["settings"]["mode_button"], "TLX1_RIGHT")
+
 
 @unittest.skipUnless(sys.platform != "win32", "Linux-only daemon tests (uses fcntl/grp/pwd)")
 class LinuxRingDaemonTests(unittest.TestCase):
@@ -451,6 +501,22 @@ class LinuxRingDaemonTests(unittest.TestCase):
             capabilities=lambda absinfo=False: {3: [0, 1]},  # EV_ABS only
         )
         self.assertIsNone(self.daemon._ring_role(abs_only))
+
+        hid_ptr_dev = SimpleNamespace(
+            phys="bt/tlx1",
+            name="TL-X1 Pointer",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [330], 3: [0, 1]},
+        )
+        self.assertEqual(self.daemon._ring_role(hid_ptr_dev), "hid_pointer")
+
+        hid_mt_dev = SimpleNamespace(
+            phys="bt/tlx1",
+            name="TL-X1 Touch",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [330], 3: [53, 54]},
+        )
+        self.assertEqual(self.daemon._ring_role(hid_mt_dev), "hid_pointer")
 
         keys_dev = SimpleNamespace(
             phys="bt/tlx1",
@@ -639,62 +705,181 @@ class LinuxRingDaemonTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()):
                 d.shutdown()
 
-    def test_custom_device_match_setting(self):
+    def test_custom_device_match_min_len_and_scan_drops_unmatched(self):
         self.assertFalse(self.daemon._matches_prefix("AB Shutter3"))
+        # Shorter than 3 characters must be ignored
+        self.daemon.cfg["settings"]["device_match"] = "AB"
+        self.assertFalse(self.daemon._matches_prefix("AB Shutter3"))
+        self.daemon.cfg["settings"]["device_match"] = "AB "
+        self.assertFalse(self.daemon._matches_prefix("AB Shutter3"))
+        # >= 3 characters matches
         self.daemon.cfg["settings"]["device_match"] = "AB Shutter3"
         self.assertTrue(self.daemon._matches_prefix("AB Shutter3"))
         self.assertTrue(self.daemon._matches_prefix("ab shutter3 remote"))
         self.assertFalse(self.daemon._matches_prefix("Logitech MX Keys"))
 
-    def test_pointer_burst_abs_decodes_five_distinct_buttons(self):
-        info = self._dev_info(fd=20, role="keys")
-        info["has_rel_xy"] = False
-        info["has_abs_xy"] = True
+        # scan() drops previously connected device if it stops matching device_match
+        info = self._dev_info(fd=31, role="keys")
+        info["name"] = "Custom Remote"
+        self.daemon.cfg["settings"]["device_match"] = "Custom Remote"
+        self.assertTrue(self.daemon._matches_prefix(info["name"]))
+        self.daemon.cfg["settings"]["device_match"] = ""
+        with patch.object(self.daemon, "_ring_event_paths", return_value=[]), redirect_stderr(io.StringIO()):
+            self.daemon.scan(5.0)
+        self.assertNotIn(31, self.daemon.devices)
+        self.assertTrue(info["dev"].closed)
+
+    def test_reload_preserves_uinput_and_input_errors_and_hypr_checks_signature(self):
+        # Reloading valid config must not erase active /dev/uinput or /dev/input errors
+        for err in (
+            "Нет доступа к /dev/uinput (Permission denied)",
+            "Нет доступа к /dev/input/event5 (Permission denied)",
+            "Не удалось захватить TL-X1: busy",
+        ):
+            self.daemon.last_error = err
+            self.daemon.force_reload = True
+            with redirect_stderr(io.StringIO()):
+                self.daemon.reload_if_needed()
+            self.assertEqual(self.daemon.last_error, err)
+
+        # _hypr() checks HYPRLAND_INSTANCE_SIGNATURE and skips hyprctl if absent
+        self.daemon.have_hyprctl = True
+        self.daemon.env = {}
+        with patch.object(self.daemon, "_action_env", return_value={}), \
+             patch.object(self.ringd.subprocess, "run") as m_run:
+            self.assertFalse(self.daemon._hypr("hl.dsp.window.close()"))
+            m_run.assert_not_called()
+
+    def test_hid_pointer_all_directions_instant_trigger_and_invert(self):
+        info = self._dev_info(fd=20, role="hid_pointer")
+        info["has_mt"] = False
+        actions: list[str] = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+
+        # Default mapping: dx<0 -> TLX1_RIGHT, dx>0 -> TLX1_LEFT, dy<0 -> TLX1_DOWN, dy>0 -> TLX1_UP
+        # Trigger MUST fire IMMEDIATELY when exceeding hid_threshold (50), BEFORE BTN_TOUCH=0!
         cases = [
-            (0, -150, "BTN_TLX1_UP"),
-            (0, 150, "BTN_TLX1_DOWN"),
-            (-150, 0, "BTN_TLX1_LEFT"),
-            (150, 0, "BTN_TLX1_RIGHT"),
-            (5, -5, "BTN_TLX1_CENTER"),
+            (0, 80, "TLX1_UP", "volume_up"),
+            (0, -80, "TLX1_DOWN", "volume_down"),
+            (80, 0, "TLX1_LEFT", "media_prev"),
+            (-80, 0, "TLX1_RIGHT", "media_next"),
         ]
-        captured = []
         t = 1.0
-        for dx, dy, expected in cases:
+        for dx, dy, exp_key, exp_act in cases:
+            actions.clear()
             self.daemon.learn_until = t + 5.0
             with redirect_stderr(io.StringIO()):
                 self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), t)
                 self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), t + 0.01)
                 self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500), t + 0.01)
-                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500 + dx), t + 0.05)
-                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500 + dy), t + 0.05)
-                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), t + 0.08)
-            self.assertEqual(self.daemon.learned_key, expected)
-            captured.append(self.daemon.learned_key)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500 + dx), t + 0.02)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500 + dy), t + 0.02)
+            # Instantaneous learn BEFORE release
+            self.assertEqual(self.daemon.learned_key, exp_key)
+            self.assertEqual(self.daemon.learn_until, 0.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), t + 0.05)
+
+            # Action test: note TLX1_RIGHT falls back to keymap["right"] = KEY_NEXTSONG (mode_button!),
+            # so non-mode directions fire on press BEFORE release while mode_button fires on short release.
+            with redirect_stderr(io.StringIO()):
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), t + 0.2)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), t + 0.21)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500), t + 0.21)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500 + dx), t + 0.22)
+                self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500 + dy), t + 0.22)
+                if exp_key != "TLX1_RIGHT":
+                    self.assertEqual(actions, [exp_act])
+                else:
+                    self.assertEqual(actions, [])
+                self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), t + 0.25)
+                self.assertEqual(actions, [exp_act])
             t += 1.0
-        self.assertEqual(len(set(captured)), 5)
 
-    def test_pointer_burst_rel_decodes_and_clears_on_syn_dropped(self):
-        info = self._dev_info(fd=21, role="keys")
-        info["has_rel_xy"] = True
-        info["has_abs_xy"] = False
-        actions = []
+        # Invert flags reverse X and Y signs
+        self.daemon.cfg["settings"]["hid_invert_x"] = True
+        self.daemon.cfg["settings"]["hid_invert_y"] = True
+        self.daemon.learned_key = ""
+        self.daemon.learn_until = 30.0
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 20.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), 20.01)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=500), 20.01)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=1, value=420), 20.02)  # dy=-80 inverted -> TLX1_UP
+        self.assertEqual(self.daemon.learned_key, "TLX1_UP")
+        self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 20.05)
+
+    def test_hid_pointer_center_zero_reset_has_mt_and_syn_dropped(self):
+        info = self._dev_info(fd=21, role="hid_pointer")
+        info["has_mt"] = True
+        actions: list[str] = []
         self.daemon.perform = actions.append  # type: ignore[method-assign]
-        self.daemon.current_mode()["buttons"]["BTN_TLX1_DOWN"] = "volume_down"
-        with redirect_stderr(io.StringIO()):
-            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=1), 1.0)
-            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_REL, code=1, value=40), 1.02)
-            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=0), 1.05)
-        self.assertEqual(actions, ["volume_down"])
 
-        # SYN_DROPPED clears in-progress burst cleanly
+        # Explicit bind overrides fallback slot
+        self.daemon.current_mode()["buttons"]["TLX1_CENTER"] = "window:close"
+        # has_mt=True: ABS_X/Y (code 0/1) with huge jump MUST be ignored; ABS_MT_POSITION_X/Y (53/54) + reset to 0 on release -> TLX1_CENTER
         with redirect_stderr(io.StringIO()):
-            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=self.ec.BTN_LEFT, value=1), 2.0)
-            self.assertIn(21, self.daemon._bursts)
-            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=self.ec.SYN_DROPPED, value=0), 2.01)
-            self.assertNotIn(21, self.daemon._bursts)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=57, value=1), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=53, value=2000), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=54, value=2000), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=100), 1.0)  # ignored ABS_X
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=0, value=0), 1.0)
+
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=53, value=2010), 1.02)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=54, value=1990), 1.02)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=4000), 1.02)  # ignored ABS_X
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=0, value=0), 1.02)
+
+            # Release frame resets coords to (0, 0) BEFORE BTN_TOUCH=0 / TRACKING_ID=-1
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=53, value=0), 1.05)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=54, value=0), 1.05)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=57, value=-1), 1.05)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 1.05)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=0, value=0), 1.05)
+        self.assertEqual(actions, ["window:close"])
+
+        # Removing explicit bind falls back to keymap["center"] -> media_play_pause
+        del self.daemon.current_mode()["buttons"]["TLX1_CENTER"]
+        actions.clear()
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=272, value=1), 2.0)  # BTN_LEFT
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=53, value=1000), 2.01)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=54, value=1000), 2.01)
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=272, value=0), 2.05)
+        self.assertEqual(actions, ["media_play_pause"])
+
+        # Raw BTN_TOUCH / BTN_LEFT / BTN_TOOL_FINGER never enter learn mode on keys OR hid_pointer
+        keys_info = self._dev_info(fd=25, role="keys")
+        self.daemon.learned_key = ""
+        self.daemon.learn_until = 10.0
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 3.0)
+            self.assertEqual(self.daemon.learned_key, "")
+            self.daemon.handle_event(keys_info, SimpleNamespace(type=self.ec.EV_KEY, code=325, value=1), 3.1)  # BTN_TOOL_FINGER
+            self.assertEqual(self.daemon.learned_key, "")
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_SYN, code=self.ec.SYN_DROPPED, value=0), 3.2)
+            self.assertNotIn(21, self.daemon._hid_ptr)
+
+    def test_hid_pointer_mode_button_hold_and_syn_dropped(self):
+        info = self._dev_info(fd=22, role="hid_pointer")
+        info["has_mt"] = False
+        actions: list[str] = []
+        self.daemon.perform = actions.append  # type: ignore[method-assign]
+        self.daemon.cfg["settings"]["mode_button"] = "TLX1_RIGHT"
+        self.daemon.cfg["settings"]["hold_ms"] = 600
+
+        with redirect_stderr(io.StringIO()):
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=1), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=500), 1.0)
+            self.daemon.handle_event(info, SimpleNamespace(type=3, code=0, value=400), 1.02)  # dx=-100 -> TLX1_RIGHT
+            self.assertEqual(actions, [])  # mode_button waits for hold or release
+            self.daemon.process_timers(1.70)  # >= 600ms while still held!
+            self.assertEqual(actions, ["mode:next"])
+            self.daemon.handle_event(info, SimpleNamespace(type=self.ec.EV_KEY, code=330, value=0), 1.80)
+            self.assertEqual(actions, ["mode:next"])  # release does NOT trigger short action after hold
 
     def test_msc_scan_disambiguates_unknown_keys(self):
-        info = self._dev_info(fd=22, role="keys")
+        info = self._dev_info(fd=23, role="keys")
         results = []
         with redirect_stderr(io.StringIO()):
             for idx, scan in enumerate((0x101, 0x102), start=1):
@@ -858,30 +1043,39 @@ class WindowsServiceTests(unittest.TestCase):
     def test_burst_event_learns_and_runs_mapped_action(self):
         captured = []
         self.svc.start_learn(captured.append)
-        self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+        self.svc._on_burst_event("TLX1_UP", "dx=0, dy=-80", 0.12)
         time.sleep(0.05)
-        self.assertEqual(captured, ["BTN_TLX1_UP"])
+        self.assertEqual(captured, ["TLX1_UP"])
         self.assertTrue(self.svc.recent_events)
 
         cfg = self.cfg_mod.default_config()
         cfg["settings"]["mode_button"] = "SC_1E"
-        cfg["keymap"]["up"] = "BTN_TLX1_UP"
-        cfg["modes"][0]["buttons"]["BTN_TLX1_UP"] = "volume_up"
+        cfg["keymap"]["up"] = "TLX1_UP"
+        cfg["modes"][0]["buttons"]["TLX1_UP"] = "volume_up"
         cfg["settings"]["mouse_decode"] = False
         self.svc.update_config(cfg)
         self.assertEqual(self.svc.cfg["settings"]["mode_button"], "SC_1E")
 
         with patch.object(self.svc, "perform") as perf:
-            self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+            self.svc._on_burst_event("TLX1_UP", "dx=0, dy=-80", 0.12)
             time.sleep(0.04)
             perf.assert_not_called()
 
         cfg["settings"]["mouse_decode"] = True
         self.svc.update_config(cfg)
         with patch.object(self.svc, "perform") as perf:
-            self.svc._on_burst_event("BTN_TLX1_UP", "dx=0, dy=-80", 0.12)
+            self.svc._on_burst_event("TLX1_UP", "dx=0, dy=-80", 0.12)
             time.sleep(0.05)
             perf.assert_called_once_with("volume_up")
+
+        # Fresh default config without explicit TLX1_* bindings falls back to slot action
+        fresh_cfg = self.cfg_mod.default_config()
+        fresh_cfg["settings"]["mouse_decode"] = True
+        self.svc.update_config(fresh_cfg)
+        with patch.object(self.svc, "perform") as perf:
+            self.svc._on_burst_event("TLX1_DOWN", "dx=0, dy=60", 0.10)
+            time.sleep(0.05)
+            perf.assert_called_once_with("volume_down")
 
 
 class WindowsInputModuleTests(unittest.TestCase):
@@ -920,11 +1114,11 @@ class WindowsInputModuleTests(unittest.TestCase):
         self.assertEqual(self.wi.resolve_hook_key_name(0xFF, 0x48, 1), "SC_48_E")
         self.assertEqual(self.wi.resolve_hook_key_name(0xE7, 0x33, 0), "SC_33")
         self.assertEqual(self.wi.resolve_hook_key_name(0xAF, 0x30, 1), "KEY_VOLUMEUP")
-        self.assertEqual(self.wi.classify_pointer_burst(0, -80), "BTN_TLX1_UP")
-        self.assertEqual(self.wi.classify_pointer_burst(0, 80), "BTN_TLX1_DOWN")
-        self.assertEqual(self.wi.classify_pointer_burst(-80, 0), "BTN_TLX1_LEFT")
-        self.assertEqual(self.wi.classify_pointer_burst(80, 0), "BTN_TLX1_RIGHT")
-        self.assertEqual(self.wi.classify_pointer_burst(5, -4), "BTN_TLX1_CENTER")
+        self.assertEqual(self.wi.classify_pointer_burst(0, -80), "TLX1_UP")
+        self.assertEqual(self.wi.classify_pointer_burst(0, 80), "TLX1_DOWN")
+        self.assertEqual(self.wi.classify_pointer_burst(-80, 0), "TLX1_LEFT")
+        self.assertEqual(self.wi.classify_pointer_burst(80, 0), "TLX1_RIGHT")
+        self.assertEqual(self.wi.classify_pointer_burst(5, -4), "TLX1_CENTER")
 
 
 if __name__ == "__main__":

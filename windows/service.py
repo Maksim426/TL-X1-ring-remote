@@ -247,6 +247,14 @@ class WindowsRingService:
             threading.Thread(target=self.perform, args=(action,), daemon=True).start()
         return True
 
+    _BURST_FALLBACK_SLOT = {
+        "TLX1_UP": "up",
+        "TLX1_DOWN": "down",
+        "TLX1_LEFT": "left",
+        "TLX1_RIGHT": "right",
+        "TLX1_CENTER": "center",
+    }
+
     def _on_burst_event(self, kname: str, detail: str, duration: float):
         now = time.monotonic()
         with self._lock:
@@ -275,15 +283,23 @@ class WindowsRingService:
                 return
             mode_btn = self.settings.get("mode_button", "")
             mapped_keys = set(self.cfg["keymap"].values())
-            if kname not in mapped_keys and kname != mode_btn:
+            mode_buttons = self.current_mode().get("buttons", {})
+            eff_name = kname
+            if kname in mode_buttons:
+                action = mode_buttons.get(kname, "none")
+            elif kname in self._BURST_FALLBACK_SLOT:
+                slot = self._BURST_FALLBACK_SLOT[kname]
+                eff_name = self.cfg["keymap"].get(slot) or C.DEFAULT_KEYMAP.get(slot, kname)
+                action = mode_buttons.get(eff_name, "none")
+            else:
+                action = "none"
+            if kname not in mapped_keys and kname != mode_btn and kname not in self._BURST_FALLBACK_SLOT:
                 return
             hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
             self.last_event = f"Кнопка {kname} ({detail})"
             self.recent_events.append(f"{time.strftime('%H:%M:%S')} {self.last_event}")
-            if kname == mode_btn and duration >= hold_s:
+            if (kname == mode_btn or eff_name == mode_btn) and duration >= hold_s:
                 action = "mode:next"
-            else:
-                action = self.current_mode().get("buttons", {}).get(kname, "none")
         self._emit_state()
         if action and action != "none":
             threading.Thread(target=self.perform, args=(action,), daemon=True).start()

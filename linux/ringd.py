@@ -86,9 +86,6 @@ REPEAT_INTERVAL = 0.14
 REPEAT_KEY_INTERVAL = 0.08
 LEARN_TIMEOUT = 10.0
 HI_RES_STEP = 120
-BURST_TIMEOUT = 0.45
-BURST_REL_THRESHOLD = 12
-BURST_ABS_THRESHOLD = 80
 
 _DESKTOP_FIELD_CODES = frozenset({
     "%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%c", "%k", "%v", "%m",
@@ -104,37 +101,54 @@ def _ev_code(name: str, fallback: int) -> int:
     return int(val) if isinstance(val, int) else fallback
 
 
-def _pointer_burst_btn_codes() -> frozenset[int]:
-    return frozenset({
+def _is_hid_pointer_ignored_key(code: int) -> bool:
+    ignored_codes = {
         _ev_code("BTN_LEFT", 272),
         _ev_code("BTN_TOUCH", 330),
-    })
+        _ev_code("BTN_TOOL_PEN", 320),
+        _ev_code("BTN_TOOL_RUBBER", 321),
+        _ev_code("BTN_TOOL_BRUSH", 322),
+        _ev_code("BTN_TOOL_PENCIL", 323),
+        _ev_code("BTN_TOOL_AIRBRUSH", 324),
+        _ev_code("BTN_TOOL_FINGER", 325),
+        _ev_code("BTN_TOOL_MOUSE", 326),
+        _ev_code("BTN_TOOL_LENS", 327),
+        _ev_code("BTN_TOOL_DOUBLETAP", 333),
+        _ev_code("BTN_TOOL_TRIPLETAP", 334),
+        _ev_code("BTN_TOOL_QUADTAP", 335),
+    }
+    if code in ignored_codes:
+        return True
+    kn = key_name(code)
+    return kn in C.FORBIDDEN_MODE_BUTTONS or kn == "BTN_LEFT" or kn.startswith("BTN_TOOL_")
 
 
-def _device_pointer_flags(caps: dict) -> tuple[bool, bool]:
-    """Returns (has_rel_xy, has_abs_xy) for distinguishing directional button bursts."""
-    rels = set(caps.get(ecodes.EV_REL, []) or ())
+def _clean_device_match(raw: str) -> str:
+    val = str(raw or "").strip()
+    return val.upper() if len(val) >= 3 else ""
+
+
+def _device_abs_flags(caps: dict) -> tuple[bool, bool, bool]:
+    """Returns (has_std_abs_xy, has_mt_abs_xy, has_any_abs_xy)."""
     ev_abs = _ev_code("EV_ABS", 3)
     abs_raw = caps.get(ev_abs, []) or ()
     abs_codes = {item[0] if isinstance(item, (tuple, list)) else item for item in abs_raw}
-    rel_x = _ev_code("REL_X", 0)
-    rel_y = _ev_code("REL_Y", 1)
     abs_x = _ev_code("ABS_X", 0)
     abs_y = _ev_code("ABS_Y", 1)
     mt_x = _ev_code("ABS_MT_POSITION_X", 53)
     mt_y = _ev_code("ABS_MT_POSITION_Y", 54)
-    has_rel_xy = rel_x in rels or rel_y in rels
-    has_abs_xy = (abs_x in abs_codes and abs_y in abs_codes) or (mt_x in abs_codes and mt_y in abs_codes)
-    return has_rel_xy, has_abs_xy
+    has_std = abs_x in abs_codes and abs_y in abs_codes
+    has_mt = mt_x in abs_codes and mt_y in abs_codes
+    return has_std, has_mt, (has_std or has_mt)
 
 
 def run_monitor(seconds: float = 15.0) -> int:
-    """Показывает сырые события от найденных устройств TL-X1 для диагностики одинаковых кодов."""
+    """Показывает сырые события EV_KEY/EV_ABS/EV_REL от найденных устройств TL-X1."""
     if InputDevice is None or ecodes is None:
         print("Ошибка: установите python-evdev", file=sys.stderr)
         return 1
     cfg, _ = C.load_config_safe()
-    match_override = str(cfg.get("settings", {}).get("device_match", "")).strip().upper()
+    match_override = _clean_device_match(cfg.get("settings", {}).get("device_match", ""))
     paths = []
     try:
         txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
@@ -147,7 +161,7 @@ def run_monitor(seconds: float = 15.0) -> int:
             upper = name.upper()
             compact = upper.replace("-", "").replace("_", "").replace(" ", "")
             is_match = "TL-X1" in upper or "TLX1" in compact
-            if match_override and match_override in upper:
+            if match_override and (match_override in upper or match_override.replace("-", "").replace("_", "").replace(" ", "") in compact):
                 is_match = True
             if is_match and name not in ("ring-remote-keyboard", "ring-remote-mouse"):
                 for tok in h.group(1).split():
@@ -163,12 +177,22 @@ def run_monitor(seconds: float = 15.0) -> int:
         try:
             d = InputDevice(p)
             devs[d.fd] = (d, nm)
-            print(f"Слушаю: {nm} ({p})")
+            print(f"Слушаю: {nm} ({p})", flush=True)
+            try:
+                caps_abs = d.capabilities(absinfo=True).get(_ev_code("EV_ABS", 3), [])
+                if caps_abs:
+                    bounds = []
+                    for code, ainfo in caps_abs:
+                        an = getattr(ecodes, "ABS", {}).get(code, f"ABS_{code}")
+                        bounds.append(f"{an}=[{getattr(ainfo, 'minimum', '?')}..{getattr(ainfo, 'maximum', '?')}]")
+                    print("  EV_ABS:", ", ".join(bounds), flush=True)
+            except Exception:
+                pass
         except OSError as e:
-            print(f"Нет доступа к {p}: {e}")
+            print(f"Нет доступа к {p}: {e}", flush=True)
     if not devs:
         return 2
-    print(f"Нажмите по очереди все 7 кнопок пульта ({int(seconds)} с)...")
+    print(f"Нажмите по очереди все 7 кнопок пульта ({int(seconds)} с)...", flush=True)
     end = time.monotonic() + max(1.0, seconds)
     try:
         while time.monotonic() < end:
@@ -181,15 +205,15 @@ def run_monitor(seconds: float = 15.0) -> int:
                             continue
                         if ev.type == ecodes.EV_KEY:
                             kn = key_name(ev.code)
-                            print(f"[{nm}] EV_KEY {kn} (code={ev.code}) val={ev.value}")
+                            print(f"[{nm}] EV_KEY {kn} (code={ev.code}) val={ev.value}", flush=True)
                         elif ev.type == ecodes.EV_REL:
                             rn = getattr(ecodes, "REL", {}).get(ev.code, f"REL_{ev.code}")
-                            print(f"[{nm}] EV_REL {rn} val={ev.value}")
+                            print(f"[{nm}] EV_REL {rn} val={ev.value}", flush=True)
                         elif ev.type == _ev_code("EV_ABS", 3):
                             an = getattr(ecodes, "ABS", {}).get(ev.code, f"ABS_{ev.code}")
-                            print(f"[{nm}] EV_ABS {an} val={ev.value}")
+                            print(f"[{nm}] EV_ABS {an} val={ev.value}", flush=True)
                         elif ev.type == _ev_code("EV_MSC", 4):
-                            print(f"[{nm}] EV_MSC code={ev.code} val=0x{ev.value:X}")
+                            print(f"[{nm}] EV_MSC code={ev.code} val=0x{ev.value:X}", flush=True)
                 except OSError:
                     continue
     finally:
@@ -240,7 +264,7 @@ def run_diagnostics() -> int:
     all_devs = []
     try:
         txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
-        match_override = str(cfg.get("settings", {}).get("device_match", "")).strip() if 'cfg' in locals() else ""
+        match_override = _clean_device_match(cfg.get("settings", {}).get("device_match", "")) if 'cfg' in locals() else ""
         for block in txt.split("\n\n"):
             m = re.search(r'N: Name="([^"]*)"', block)
             h = re.search(r"H: Handlers=([^\n]+)", block)
@@ -253,7 +277,7 @@ def run_diagnostics() -> int:
             upper = name.upper()
             compact = upper.replace("-", "").replace("_", "").replace(" ", "")
             is_match = "TL-X1" in upper or "TLX1" in compact
-            if match_override and match_override.upper() in upper:
+            if match_override and (match_override in upper or match_override.replace("-", "").replace("_", "").replace(" ", "") in compact):
                 is_match = True
             if is_match:
                 found.append((name, handlers))
@@ -310,7 +334,9 @@ class RingDaemon:
         self.tracked = set()
         self.btn = {}
         self._last_scan: dict[int, int] = {}
-        self._bursts: dict[int, dict] = {}
+        self._hid_ptr: dict[int, dict] = {}
+        self._hid_pending_abs: dict[int, list[int | None]] = {}
+        self._hid_released_in_frame: set[int] = set()
         self.recent_events: deque[str] = deque(maxlen=20)
         self.wheel_detent_x: dict[int, int] = {}
         self.wheel_detent_y: dict[int, int] = {}
@@ -462,7 +488,7 @@ class RingDaemon:
         p = C.DEVICE_PREFIX.upper()
         if p in upper or p.replace("-", "") in compact:
             return True
-        custom = str(self.settings.get("device_match") or "").strip().upper()
+        custom = _clean_device_match(self.settings.get("device_match") or "")
         if custom and (custom in upper or custom.replace("-", "").replace("_", "").replace(" ", "") in compact):
             return True
         return False
@@ -487,6 +513,9 @@ class RingDaemon:
         caps = dev.capabilities(absinfo=False)
         keys = caps.get(ecodes.EV_KEY, [])
         rels = caps.get(ecodes.EV_REL, [])
+        _, _, has_abs_xy = _device_abs_flags(caps)
+        if keys and has_abs_xy:
+            return "hid_pointer"
         if any(c in rels for c in (ecodes.REL_WHEEL, ecodes.REL_HWHEEL, ecodes.REL_WHEEL_HI_RES, ecodes.REL_HWHEEL_HI_RES)):
             return "wheel"
         if keys:
@@ -522,7 +551,7 @@ class RingDaemon:
                 continue
 
         for fd, info in list(self.devices.items()):
-            if info["ident"] not in present_idents:
+            if info["ident"] not in present_idents or not self._matches_prefix(info["name"]):
                 self.drop_device(fd)
 
         for path in paths:
@@ -558,11 +587,14 @@ class RingDaemon:
                 continue
             if self.last_error.startswith(("Нет доступа к /dev/input", "Не удалось захватить")):
                 self.last_error = self.config_error or ""
-            caps = dev.capabilities(absinfo=False)
+            try:
+                caps = dev.capabilities(absinfo=True)
+            except TypeError:
+                caps = dev.capabilities(absinfo=False)
             rels = caps.get(ecodes.EV_REL, [])
             has_hires_wheel = ecodes.REL_WHEEL_HI_RES in rels
             has_hires_hwheel = ecodes.REL_HWHEEL_HI_RES in rels
-            has_rel_xy, has_abs_xy = _device_pointer_flags(caps)
+            has_std_abs, has_mt_abs, has_abs_xy = _device_abs_flags(caps)
             self.tracked.add(ident)
             self.devices[dev.fd] = {
                 "dev": dev,
@@ -571,13 +603,14 @@ class RingDaemon:
                 "ident": ident,
                 "has_hires_wheel": has_hires_wheel,
                 "has_hires_hwheel": has_hires_hwheel,
-                "has_rel_xy": has_rel_xy,
                 "has_abs_xy": has_abs_xy,
+                "has_std_abs": has_std_abs,
+                "has_mt": has_mt_abs,
             }
             log(
                 f"подключено: {dev.name} ({path}, role={role}, "
                 f"hires_v={has_hires_wheel}, hires_h={has_hires_hwheel}, "
-                f"rel_xy={has_rel_xy}, abs_xy={has_abs_xy})"
+                f"has_mt={has_mt_abs}, abs_xy={has_abs_xy})"
             )
             self.state_dirty = True
 
@@ -585,7 +618,9 @@ class RingDaemon:
         for k in [k for k in self.btn if k[0] == fd]:
             self.btn.pop(k, None)
         self._last_scan.pop(fd, None)
-        self._bursts.pop(fd, None)
+        self._hid_ptr.pop(fd, None)
+        self._hid_pending_abs.pop(fd, None)
+        self._hid_released_in_frame.discard(fd)
         self.wheel_detent_x.pop(fd, None)
         self.wheel_detent_y.pop(fd, None)
 
@@ -619,81 +654,250 @@ class RingDaemon:
             return f"KEY_SCAN_{scan & 0xFFFFFF:04X}"
         return name
 
-    def _classify_burst(self, pkt: dict) -> str:
-        dx = pkt["dx"]
-        dy = pkt["dy"]
-        thr = BURST_ABS_THRESHOLD if pkt.get("is_abs") else BURST_REL_THRESHOLD
-        if abs(dx) < thr and abs(dy) < thr:
-            return "BTN_TLX1_CENTER"
-        if abs(dy) >= abs(dx):
-            return "BTN_TLX1_UP" if dy < 0 else "BTN_TLX1_DOWN"
-        return "BTN_TLX1_LEFT" if dx < 0 else "BTN_TLX1_RIGHT"
+    _TLX1_FALLBACK_SLOT = {
+        "TLX1_UP": "up",
+        "TLX1_DOWN": "down",
+        "TLX1_LEFT": "left",
+        "TLX1_RIGHT": "right",
+        "TLX1_CENTER": "center",
+    }
 
-    def _finish_burst(self, fd: int, info: dict, now: float):
-        pkt = self._bursts.pop(fd, None)
+    def _resolve_tlx1_action(self, name: str) -> tuple[str, str]:
+        mode_buttons = self.current_mode().get("buttons", {})
+        if name in mode_buttons:
+            return mode_buttons.get(name, "none"), name
+        slot = self._TLX1_FALLBACK_SLOT.get(name)
+        if slot:
+            slot_key = self.cfg.get("keymap", {}).get(slot) or C.DEFAULT_KEYMAP.get(slot, "")
+            if slot_key:
+                return mode_buttons.get(slot_key, "none"), slot_key
+        return "none", name
+
+    def _hid_start_pkt(self, fd: int, now: float) -> dict:
+        self._hid_released_in_frame.discard(fd)
+        pend = self._hid_pending_abs.pop(fd, None) or [None, None]
+        pkt = {
+            "t0": now,
+            "last_t": now,
+            "first": [pend[0], pend[1]],
+            "last": [pend[0], pend[1]],
+            "zero_pending": [False, False],
+            "fired": None,
+        }
+        self._hid_ptr[fd] = pkt
+        return pkt
+
+    def _hid_check_threshold(self, info: dict, pkt: dict, now: float):
+        if pkt["fired"] is not None:
+            return
+        fx, fy = pkt["first"]
+        lx, ly = pkt["last"]
+        if fx is None and fy is None:
+            return
+        dx = (lx - fx) if (fx is not None and lx is not None) else 0
+        dy = (ly - fy) if (fy is not None and ly is not None) else 0
+        eff_dx = -dx if self.settings.get("hid_invert_x", False) else dx
+        eff_dy = -dy if self.settings.get("hid_invert_y", False) else dy
+        thr = max(5, int(self.settings.get("hid_threshold", 50)))
+        if abs(eff_dx) < thr and abs(eff_dy) < thr:
+            return
+        if abs(eff_dy) >= abs(eff_dx):
+            btn_name = "TLX1_DOWN" if eff_dy < 0 else "TLX1_UP"
+        else:
+            btn_name = "TLX1_RIGHT" if eff_dx < 0 else "TLX1_LEFT"
+        pkt["fired"] = btn_name
+        detail = f"dx={dx}, dy={dy}, thr={thr}"
+        self._handle_tlx1_virtual(info, btn_name, 1, now, detail=detail)
+
+    def _hid_release_pkt(self, info: dict, now: float):
+        fd = info["dev"].fd
+        self._hid_released_in_frame.add(fd)
+        self._hid_pending_abs.pop(fd, None)
+        pkt = self._hid_ptr.pop(fd, None)
         if not pkt:
             return
-        name = self._classify_burst(pkt)
-        raw_dx, raw_dy = pkt["dx"], pkt["dy"]
-        detail = f"dx={raw_dx}, dy={raw_dy}"
-        duration = now - pkt["t0"]
-        if self.learn_until > now:
-            self.learn_until = 0.0
-            self.learned_key = name
-            self.learned_seq += 1
-            self.note_event(f"код кнопки: {name} ({detail})")
-            log(f"определена кнопка: {name} ({detail})")
-            self.write_state(force=True)
+        pkt["zero_pending"] = [False, False]
+        if pkt["fired"] is not None:
+            self._handle_tlx1_virtual(info, pkt["fired"], 0, now)
             return
-        log(f"кнопка (пакет {pkt['btn_name']}): {name} ({detail})")
-        self.note_event(f"кнопка {name} ({detail})")
+        fx, fy = pkt["first"]
+        lx, ly = pkt["last"]
+        dx = (lx - fx) if (fx is not None and lx is not None) else 0
+        dy = (ly - fy) if (fy is not None and ly is not None) else 0
+        thr = max(5, int(self.settings.get("hid_threshold", 50)))
+        detail = f"dx={dx}, dy={dy}, thr={thr}"
+        self._handle_tlx1_virtual(
+            info,
+            "TLX1_CENTER",
+            1,
+            now,
+            detail=detail,
+            press_t0=pkt["t0"],
+            suppress_repeat=True,
+        )
+        st = self.btn.get((fd, "TLX1_CENTER"))
         hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
-        if name == self.settings.get("mode_button") and duration >= hold_s:
+        if st and st.get("is_mode_btn") and not st["hold_fired"] and (now - pkt["t0"] >= hold_s):
+            st["hold_fired"] = True
             self.perform("mode:next")
+        self._handle_tlx1_virtual(info, "TLX1_CENTER", 0, now)
+
+    def _handle_tlx1_virtual(
+        self,
+        info: dict,
+        btn_name: str,
+        val: int,
+        now: float,
+        detail: str = "",
+        press_t0: float | None = None,
+        suppress_repeat: bool = False,
+    ):
+        fd = info["dev"].fd
+        key = (fd, btn_name)
+        mode_btn = self.settings.get("mode_button")
+        action, eff_name = self._resolve_tlx1_action(btn_name)
+        is_mode_btn = (btn_name == mode_btn) or (eff_name == mode_btn)
+        suffix = f" ({detail})" if detail else ""
+
+        if val == 1:
+            if self.learn_until > now:
+                self.learn_until = 0.0
+                self.learned_key = btn_name
+                self.learned_seq += 1
+                self.note_event(f"код кнопки: {btn_name}{suffix}")
+                log(f"определена кнопка: {btn_name}{suffix}")
+                self.write_state(force=True)
+                return
+            log(f"кнопка {btn_name}{suffix}")
+            self.note_event(f"кнопка {btn_name}")
+            self.btn[key] = {
+                "name": btn_name,
+                "eff_name": eff_name,
+                "is_mode_btn": is_mode_btn,
+                "t0": press_t0 if press_t0 is not None else now,
+                "repeat_at": None,
+                "repeat_interval": REPEAT_INTERVAL,
+                "action": action,
+                "hold_fired": False,
+            }
+            if is_mode_btn:
+                return
+            if action and action != "none":
+                self.perform(action)
+                if not suppress_repeat and self._is_repeatable(action):
+                    interval = REPEAT_KEY_INTERVAL if action.startswith("key:") else REPEAT_INTERVAL
+                    self.btn[key]["repeat_at"] = now + REPEAT_DELAY
+                    self.btn[key]["repeat_interval"] = interval
+        elif val == 0:
+            st = self.btn.pop(key, None)
+            if not st:
+                return
+            if st.get("is_mode_btn") and not st["hold_fired"]:
+                act = st.get("action") or self._resolve_tlx1_action(btn_name)[0]
+                if act and act != "none":
+                    self.perform(act)
+
+    def _handle_hid_pointer_event(self, info: dict, ev, now: float):
+        fd = info["dev"].fd
+        if ev.type == ecodes.EV_SYN:
+            if ev.code == ecodes.SYN_DROPPED:
+                log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED) — сброс состояния")
+                self._clear_device_state(fd)
+            elif ev.code == 0:  # SYN_REPORT
+                self._hid_released_in_frame.discard(fd)
+                self._hid_pending_abs.pop(fd, None)
+                pkt = self._hid_ptr.get(fd)
+                if pkt is not None:
+                    changed = False
+                    for axis in (0, 1):
+                        if pkt["zero_pending"][axis]:
+                            pkt["zero_pending"][axis] = False
+                            pkt["last"][axis] = 0
+                            changed = True
+                    if changed:
+                        self._hid_check_threshold(info, pkt, now)
             return
-        action = self.current_mode().get("buttons", {}).get(name, "none")
-        if action and action != "none":
-            self.perform(action)
+
+        ev_abs = _ev_code("EV_ABS", 3)
+        if ev.type == ev_abs:
+            abs_x = _ev_code("ABS_X", 0)
+            abs_y = _ev_code("ABS_Y", 1)
+            mt_x = _ev_code("ABS_MT_POSITION_X", 53)
+            mt_y = _ev_code("ABS_MT_POSITION_Y", 54)
+            mt_tid = _ev_code("ABS_MT_TRACKING_ID", 57)
+
+            if ev.code == mt_tid:
+                tid = int(ev.value)
+                if tid >= 0:
+                    if fd not in self._hid_ptr:
+                        self._hid_start_pkt(fd, now)
+                        self._hid_check_threshold(info, self._hid_ptr[fd], now)
+                else:
+                    self._hid_release_pkt(info, now)
+                return
+
+            has_mt = bool(info.get("has_mt"))
+            if ev.code in (mt_x, mt_y):
+                axis = 0 if ev.code == mt_x else 1
+            elif ev.code in (abs_x, abs_y):
+                if has_mt:
+                    return
+                axis = 0 if ev.code == abs_x else 1
+            else:
+                return
+
+            v = int(ev.value)
+            pkt = self._hid_ptr.get(fd)
+            if pkt is None:
+                if fd not in self._hid_released_in_frame:
+                    pend = self._hid_pending_abs.setdefault(fd, [None, None])
+                    pend[axis] = v
+                return
+            if pkt["fired"] is not None:
+                pkt["last_t"] = now
+                return
+            if pkt["first"][axis] is None:
+                pkt["first"][axis] = v
+                pkt["last"][axis] = v
+            elif v == 0 and pkt["first"][axis] != 0:
+                pkt["zero_pending"][axis] = True
+            else:
+                pkt["zero_pending"][axis] = False
+                pkt["last"][axis] = v
+            pkt["last_t"] = now
+            self._hid_check_threshold(info, pkt, now)
+            return
+
+        if ev.type == ecodes.EV_KEY:
+            if _is_hid_pointer_ignored_key(ev.code):
+                if ev.value == 2:
+                    return
+                if ev.code in (_ev_code("BTN_TOUCH", 330), _ev_code("BTN_LEFT", 272)):
+                    if ev.value == 1:
+                        if fd not in self._hid_ptr:
+                            pkt = self._hid_start_pkt(fd, now)
+                            self._hid_check_threshold(info, pkt, now)
+                    elif ev.value == 0:
+                        self._hid_release_pkt(info, now)
+                return
+            self.handle_button(info, ev.code, ev.value, now)
+        elif ev.type == ecodes.EV_REL:
+            self.handle_rel(ev, info)
 
     def handle_event(self, info, ev, now):
         fd = info["dev"].fd
-        if ev.type == ecodes.EV_SYN and ev.code == ecodes.SYN_DROPPED:
-            log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED) — сброс состояния")
-            self._clear_device_state(fd)
-            return
         ev_msc = _ev_code("EV_MSC", 4)
         msc_scan = _ev_code("MSC_SCAN", 4)
         if ev.type == ev_msc and ev.code == msc_scan:
             self._last_scan[fd] = int(ev.value)
             return
-        has_ptr = bool(info.get("has_rel_xy") or info.get("has_abs_xy"))
-        ev_abs = _ev_code("EV_ABS", 3)
-        if has_ptr and ev.type == ecodes.EV_REL and ev.code in (_ev_code("REL_X", 0), _ev_code("REL_Y", 1)):
-            pkt = self._bursts.get(fd)
-            if pkt is not None and not pkt["is_abs"]:
-                if ev.code == _ev_code("REL_X", 0):
-                    pkt["dx"] += int(ev.value)
-                else:
-                    pkt["dy"] += int(ev.value)
-                pkt["last_t"] = now
+        if info.get("role") == "hid_pointer":
+            self._handle_hid_pointer_event(info, ev, now)
             return
-        if has_ptr and ev.type == ev_abs:
-            pkt = self._bursts.get(fd)
-            if pkt is not None:
-                is_x = ev.code in (_ev_code("ABS_X", 0), _ev_code("ABS_MT_POSITION_X", 53))
-                is_y = ev.code in (_ev_code("ABS_Y", 1), _ev_code("ABS_MT_POSITION_Y", 54))
-                if is_x:
-                    if pkt["start_x"] is None:
-                        pkt["start_x"] = int(ev.value)
-                    pkt["dx"] = int(ev.value) - pkt["start_x"]
-                    pkt["is_abs"] = True
-                    pkt["last_t"] = now
-                elif is_y:
-                    if pkt["start_y"] is None:
-                        pkt["start_y"] = int(ev.value)
-                    pkt["dy"] = int(ev.value) - pkt["start_y"]
-                    pkt["is_abs"] = True
-                    pkt["last_t"] = now
+        if ev.type == ecodes.EV_SYN:
+            if ev.code == ecodes.SYN_DROPPED:
+                log(f"переполнение очереди событий на {info['name']} (SYN_DROPPED) — сброс состояния")
+                self._clear_device_state(fd)
             return
         if ev.type == ecodes.EV_KEY:
             self.handle_button(info, ev.code, ev.value, now)
@@ -736,27 +940,23 @@ class RingDaemon:
         if val == 2:
             return
         fd = info["dev"].fd
-        has_ptr = bool(info.get("has_rel_xy") or info.get("has_abs_xy"))
-        if has_ptr and code in _pointer_burst_btn_codes():
-            if val == 1:
-                self._bursts[fd] = {
-                    "btn_code": code,
-                    "btn_name": key_name(code),
-                    "t0": now,
-                    "last_t": now,
-                    "is_abs": bool(info.get("has_abs_xy") and not info.get("has_rel_xy")),
-                    "start_x": None,
-                    "start_y": None,
-                    "dx": 0,
-                    "dy": 0,
-                }
-                return
-            elif val == 0:
-                self._finish_burst(fd, info, now)
-                return
-
         key = (fd, code)
         name = self._resolve_event_key_name(fd, code)
+        if code in {
+            _ev_code("BTN_TOUCH", 330),
+            _ev_code("BTN_TOOL_PEN", 320),
+            _ev_code("BTN_TOOL_RUBBER", 321),
+            _ev_code("BTN_TOOL_BRUSH", 322),
+            _ev_code("BTN_TOOL_PENCIL", 323),
+            _ev_code("BTN_TOOL_AIRBRUSH", 324),
+            _ev_code("BTN_TOOL_FINGER", 325),
+            _ev_code("BTN_TOOL_MOUSE", 326),
+            _ev_code("BTN_TOOL_LENS", 327),
+            _ev_code("BTN_TOOL_DOUBLETAP", 333),
+            _ev_code("BTN_TOOL_TRIPLETAP", 334),
+            _ev_code("BTN_TOOL_QUADTAP", 335),
+        } or name in C.FORBIDDEN_MODE_BUTTONS or name.startswith("BTN_TOOL_"):
+            return
         if val == 1:
             if self.learn_until > now:
                 self.learn_until = 0.0
@@ -895,18 +1095,10 @@ class RingDaemon:
             self.state_dirty = True
             log("время ожидания определения кнопки истекло")
 
-        for fd, pkt in list(self._bursts.items()):
-            if now - pkt["last_t"] >= BURST_TIMEOUT:
-                info = self.devices.get(fd)
-                if info is not None:
-                    self._finish_burst(fd, info, now)
-                else:
-                    self._bursts.pop(fd, None)
-
         mode_btn = self.settings.get("mode_button")
         for key, st in list(self.btn.items()):
             name = st.get("name") or key_name(key[1])
-            if name == mode_btn:
+            if st.get("is_mode_btn") or name == mode_btn:
                 if not st["hold_fired"] and now - st["t0"] >= hold_s:
                     st["hold_fired"] = True
                     self.perform("mode:next")
@@ -1042,6 +1234,12 @@ class RingDaemon:
     def _hypr(self, expr: str, legacy=None, sync_legacy: bool = False) -> bool:
         if not self.have_hyprctl:
             return False
+        sig = (self.env.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip()
+        if not sig:
+            self.env = self._action_env(refresh=True)
+            sig = (self.env.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip()
+            if not sig:
+                return False
         for attempt in (0, 1):
             try:
                 r = subprocess.run(
@@ -1154,7 +1352,7 @@ class RingDaemon:
         )
 
     def _hypr_json(self, *args):
-        if not self.have_hyprctl:
+        if not self.have_hyprctl or not (self.env.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip():
             return None
         try:
             r = subprocess.run(
@@ -1417,7 +1615,9 @@ class RingDaemon:
             self.state_dirty = True
             log(self.last_error)
             return
-        self.last_error = ""
+        self.config_error = None
+        if "/dev/uinput" not in self.last_error and "/dev/input" not in self.last_error and not self.last_error.startswith("Не удалось захватить"):
+            self.last_error = ""
         cur_id = self.current_mode().get("id")
         self.cfg = new_cfg
         self.mode_index = self._mode_index_by_id(cur_id)

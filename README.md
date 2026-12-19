@@ -44,6 +44,7 @@
 ```bash
 python3 -B tests/test_tlx1.py
 python3 linux/ringd.py --check
+python3 linux/ringd.py --monitor
 python windows/main.py --check
 ```
 

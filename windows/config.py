@@ -47,6 +47,16 @@ BUTTON_LABELS = {
     "KEY_CAMERA": "Камера",
 }
 
+FORBIDDEN_MODE_BUTTONS = frozenset({"BTN_TOUCH", "BTN_TOOL_FINGER"})
+
+TLX1_LABELS = {
+    "TLX1_UP": "Вверх",
+    "TLX1_DOWN": "Вниз",
+    "TLX1_LEFT": "Влево",
+    "TLX1_RIGHT": "Вправо",
+    "TLX1_CENTER": "Центр (♡)",
+}
+
 ACTION_PRESETS = [
     ("none", "Ничего", None),
     ("exec", "Своя команда (cmd/PowerShell)", "command"),
@@ -346,6 +356,23 @@ def duplicate_mode(mode: dict, modes_existing=None):
     return m
 
 
+_LEGACY_TLX1_MAP = {
+    "BTN_TLX1_UP": "TLX1_UP",
+    "BTN_TLX1_DOWN": "TLX1_DOWN",
+    "BTN_TLX1_LEFT": "TLX1_LEFT",
+    "BTN_TLX1_RIGHT": "TLX1_RIGHT",
+    "BTN_TLX1_CENTER": "TLX1_CENTER",
+}
+
+_BURST_SLOT_CODES = {
+    "up": "TLX1_UP",
+    "down": "TLX1_DOWN",
+    "left": "TLX1_LEFT",
+    "right": "TLX1_RIGHT",
+    "center": "TLX1_CENTER",
+}
+
+
 def normalize(cfg):
     """Нормализует конфиг и мягко игнорирует устаревшие поля старых версий."""
     d = default_config()
@@ -363,22 +390,45 @@ def normalize(cfg):
     if isinstance(raw_km, dict):
         for slot in keymap:
             if raw_km.get(slot):
-                keymap[slot] = str(raw_km[slot]).strip().upper()
+                val = str(raw_km[slot]).strip().upper()
+                keymap[slot] = _LEGACY_TLX1_MAP.get(val, val)
+
+    repaired_slots: set[str] = set()
+    for slot in list(keymap):
+        if keymap[slot] in FORBIDDEN_MODE_BUTTONS:
+            keymap[slot] = _BURST_SLOT_CODES.get(slot, DEFAULT_KEYMAP[slot])
+            repaired_slots.add(slot)
+    hit_left = [s for s in _BURST_SLOT_CODES if keymap.get(s) == "BTN_LEFT"]
+    if len(hit_left) >= 2:
+        for s in hit_left:
+            keymap[s] = _BURST_SLOT_CODES[s]
+            repaired_slots.add(s)
 
     buttons = dict(BUTTON_LABELS)
     raw_buttons = cfg.get("buttons")
     if isinstance(raw_buttons, dict):
         for k, v in raw_buttons.items():
             kk = str(k).strip().upper()
+            kk = _LEGACY_TLX1_MAP.get(kk, kk)
+            if kk in FORBIDDEN_MODE_BUTTONS:
+                continue
             if kk in keymap.values() or kk in BUTTON_LABELS:
-                buttons[kk] = BUTTON_LABELS.get(kk, str(v))
+                buttons[kk] = BUTTON_LABELS.get(kk, TLX1_LABELS.get(kk, str(v)))
     for slot, _, label, _, _ in PHYSICAL_SLOTS:
-        buttons.setdefault(keymap[slot], label)
+        if slot in repaired_slots:
+            buttons[keymap[slot]] = label
+        else:
+            buttons.setdefault(keymap[slot], label)
 
     mode_btn = str(settings.get("mode_button") or "").strip().upper()
+    mode_btn = _LEGACY_TLX1_MAP.get(mode_btn, mode_btn)
+    if mode_btn in FORBIDDEN_MODE_BUTTONS:
+        mode_btn = "KEY_NEXTSONG"
+    elif mode_btn == "BTN_LEFT" and repaired_slots:
+        mode_btn = keymap["right"]
     if mode_btn and mode_btn not in buttons:
-        if mode_btn.startswith(("KEY_", "BTN_", "VK_", "SC_")):
-            buttons[mode_btn] = mode_btn
+        if mode_btn.startswith(("KEY_", "BTN_", "VK_", "SC_", "TLX1_")):
+            buttons[mode_btn] = TLX1_LABELS.get(mode_btn, mode_btn)
         else:
             mode_btn = "KEY_NEXTSONG"
     settings["mode_button"] = mode_btn
@@ -389,6 +439,7 @@ def normalize(cfg):
     for bk in ("scroll_invert", "mouse_decode", "notify", "intercept_enabled", "autostart"):
         settings[bk] = bool(settings.get(bk, settings[bk]))
 
+    tpl_by_id = {m["id"]: m["buttons"] for m in default_modes(keymap)} if repaired_slots else {}
     raw_modes = cfg.get("modes")
     modes = []
     used_ids = set()
@@ -404,7 +455,17 @@ def normalize(cfg):
             raw_mb = m.get("buttons")
             if isinstance(raw_mb, dict):
                 for k, v in raw_mb.items():
-                    mb[str(k).strip().upper()] = str(v)
+                    kk = str(k).strip().upper()
+                    kk = _LEGACY_TLX1_MAP.get(kk, kk)
+                    if kk in FORBIDDEN_MODE_BUTTONS:
+                        continue
+                    mb[kk] = str(v)
+            if repaired_slots:
+                tpl = tpl_by_id.get(mid, tpl_by_id.get("media", {}))
+                for s in repaired_slots:
+                    nk = keymap[s]
+                    if mb.get(nk, "none") == "none" and tpl.get(nk, "none") != "none":
+                        mb[nk] = tpl[nk]
             icon = str(m.get("icon") or "").strip()
             if not icon:
                 emoji = str(m.get("emoji") or "").replace("\ufe0f", "").strip()

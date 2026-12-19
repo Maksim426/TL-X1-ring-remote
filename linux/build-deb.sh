@@ -24,6 +24,7 @@ mkdir -p \
   "$BUILD_ROOT/usr/lib/udev/rules.d"
 
 install -m 644 "$SRC_DIR/config.py" "$BUILD_ROOT/usr/share/ring-remote/config.py"
+sed -i "s/^VERSION = \".*\"/VERSION = \"${VERSION}\"/" "$BUILD_ROOT/usr/share/ring-remote/config.py"
 install -m 755 "$SRC_DIR/ringd.py" "$BUILD_ROOT/usr/share/ring-remote/ringd.py"
 install -m 755 "$SRC_DIR/gui.py" "$BUILD_ROOT/usr/share/ring-remote/gui.py"
 
@@ -96,15 +97,19 @@ dpkg-deb --build --root-owner-group "$BUILD_ROOT" "$OUT_DIR/${PKG_NAME}_${VERSIO
 rm -rf "$BUILD_ROOT"
 
 # 1. Портативный архив для любого дистрибутива (Arch, Fedora, NixOS и т.д.)
-TAR_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-linux.tar.gz"
-tar -czf "$TAR_PATH" \
-  -C "$SRC_DIR/.." \
-  --exclude="linux/dist" \
-  --exclude="linux/__pycache__" \
-  linux
+SRC_NAME="$(basename "$SRC_DIR")"
+STAGE_DIR="$OUT_DIR/.stage-${VERSION}"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR/$SRC_NAME"
+cp -a "$SRC_DIR/." "$STAGE_DIR/$SRC_NAME/"
+rm -rf "$STAGE_DIR/$SRC_NAME/dist" "$STAGE_DIR/$SRC_NAME/__pycache__"
+sed -i "s/^VERSION = \".*\"/VERSION = \"${VERSION}\"/" "$STAGE_DIR/$SRC_NAME/config.py"
+TAR_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-${SRC_NAME}.tar.gz"
+tar -czf "$TAR_PATH" -C "$STAGE_DIR" "$SRC_NAME"
+rm -rf "$STAGE_DIR"
 
 # 2. Единый самораспаковывающийся установщик .sh (для любого Linux)
-INSTALLER_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-linux-installer.sh"
+INSTALLER_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-${SRC_NAME}-installer.sh"
 cat > "$INSTALLER_PATH" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -135,7 +140,13 @@ else
 fi
 
 awk '/^__ARCHIVE_BELOW__$/{flag=1;next} flag{print}' "$0" | base64 -d | tar -xz -C "$TMP_DIR"
-exec bash "$TMP_DIR/linux/install.sh" "${PASS_ARGS[@]}"
+INSTALL_SCRIPT="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'install.sh' | head -n 1)"
+if [[ -z "$INSTALL_SCRIPT" ]]; then
+  echo "Ошибка: не найден install.sh внутри распакованного архива" >&2
+  exit 1
+fi
+bash "$INSTALL_SCRIPT" "${PASS_ARGS[@]}"
+exit $?
 
 __ARCHIVE_BELOW__
 EOF

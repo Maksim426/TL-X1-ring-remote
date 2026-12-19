@@ -271,13 +271,13 @@ def resolve_hook_key_name(vk: int, scan: int = 0, flags: int = 0) -> str:
     return VK_TO_KEY.get(vk_i, f"VK_{vk_i:02X}")
 
 
-def classify_pointer_burst(dx: int, dy: int, threshold: int = 24) -> str:
+def classify_pointer_burst(dx: int, dy: int, threshold: int = 14) -> str:
     """Classifies a TL-X1 left-button press+move+release burst into one of 5 D-pad signals."""
     if abs(dx) < threshold and abs(dy) < threshold:
-        return "BTN_TLX1_CENTER"
+        return "TLX1_CENTER"
     if abs(dy) >= abs(dx):
-        return "BTN_TLX1_UP" if dy < 0 else "BTN_TLX1_DOWN"
-    return "BTN_TLX1_LEFT" if dx < 0 else "BTN_TLX1_RIGHT"
+        return "TLX1_UP" if dy < 0 else "TLX1_DOWN"
+    return "TLX1_LEFT" if dx < 0 else "TLX1_RIGHT"
 
 
 def send_key_combo(key_names: list[str], hold_s: float = 0.03):
@@ -605,14 +605,22 @@ class PointerBurstObserver:
                 if info.dwExtraInfo != TLX1_MAGIC:
                     now = time.monotonic()
                     if wParam == WM_LBUTTONDOWN:
-                        self._active = (int(info.pt.x), int(info.pt.y), now)
+                        self._active = [int(info.pt.x), int(info.pt.y), now, 0, 0]
+                    elif wParam == WM_MOUSEMOVE and self._active is not None:
+                        dx = int(info.pt.x) - self._active[0]
+                        dy = int(info.pt.y) - self._active[1]
+                        if abs(dx) + abs(dy) > abs(self._active[3]) + abs(self._active[4]):
+                            self._active[3] = dx
+                            self._active[4] = dy
                     elif wParam == WM_LBUTTONUP and self._active is not None:
-                        sx, sy, t0 = self._active
+                        sx, sy, t0, pdx, pdy = self._active
                         self._active = None
                         duration = now - t0
                         if duration <= 0.65:
                             dx = int(info.pt.x) - sx
                             dy = int(info.pt.y) - sy
+                            if abs(dx) < 14 and abs(dy) < 14 and (abs(pdx) >= 14 or abs(pdy) >= 14):
+                                dx, dy = pdx, pdy
                             kname = classify_pointer_burst(dx, dy)
                             try:
                                 self.on_burst(kname, f"dx={dx}, dy={dy}", duration)
