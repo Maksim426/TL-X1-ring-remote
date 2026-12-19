@@ -342,14 +342,21 @@ class RingWindowsApp:
         self.learn_btn.configure(text="Отмена (нажмите на пульте...)")
 
         def on_learned(kname: str):
+            slot = self.sel_slot
+
             def ui_apply():
                 self._learning = False
-                old = self.cfg["keymap"][self.sel_slot]
-                self.cfg["keymap"][self.sel_slot] = kname
-                self.cfg["buttons"].setdefault(kname, self.sel_slot)
+                old = self.cfg["keymap"][slot]
+                self.cfg["keymap"][slot] = kname
+                slot_label = next((lbl for s, _, lbl, _, _ in C.PHYSICAL_SLOTS if s == slot), slot)
+                self.cfg["buttons"].setdefault(kname, slot_label)
                 for m in self.cfg["modes"]:
                     if kname not in m["buttons"] or m["buttons"][kname] == "none":
                         m["buttons"][kname] = m["buttons"].get(old, "none")
+                other_keys = {v for s, v in self.cfg["keymap"].items() if s != slot}
+                if self.cfg["settings"].get("mode_button") == old and old not in other_keys:
+                    self.cfg["settings"]["mode_button"] = kname
+                    self.var_mode_btn.set(kname)
                 self._save_guarded()
                 self.service.update_config(self.cfg)
                 self.learn_btn.configure(text="Определить кнопку с пульта")

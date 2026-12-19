@@ -86,29 +86,65 @@ object ConfigRepository {
     }
 
     fun startLearning(onLearned: (String) -> Unit) {
-        learnUntilMs = System.currentTimeMillis() + 10_000L
-        _learningCallback.value = onLearned
+        synchronized(this) {
+            learnUntilMs = System.currentTimeMillis() + 10_000L
+            _learningCallback.value = onLearned
+        }
         postEvent("Нажмите кнопку на пульте TL-X1 (10 с)...")
     }
 
+    fun isLearning(): Boolean {
+        expireLearningIfNeeded()
+        return _learningCallback.value != null
+    }
+
+    fun expireLearningIfNeeded() {
+        val expired = synchronized(this) {
+            if (_learningCallback.value != null && System.currentTimeMillis() > learnUntilMs) {
+                _learningCallback.value = null
+                learnUntilMs = 0L
+                true
+            } else {
+                false
+            }
+        }
+        if (expired) {
+            postEvent("Время ожидания определения кнопки истекло")
+        }
+    }
+
     fun consumeLearning(keyName: String): Boolean {
-        val cb = _learningCallback.value ?: return false
-        if (System.currentTimeMillis() > learnUntilMs) {
-            _learningCallback.value = null
-            learnUntilMs = 0L
+        val cb: ((String) -> Unit)?
+        val expired: Boolean
+        synchronized(this) {
+            val current = _learningCallback.value ?: return false
+            if (System.currentTimeMillis() > learnUntilMs) {
+                _learningCallback.value = null
+                learnUntilMs = 0L
+                cb = null
+                expired = true
+            } else {
+                _learningCallback.value = null
+                learnUntilMs = 0L
+                cb = current
+                expired = false
+            }
+        }
+        if (expired) {
             postEvent("Время ожидания определения кнопки истекло")
             return false
         }
-        _learningCallback.value = null
-        learnUntilMs = 0L
         postEvent("Определена кнопка: $keyName")
-        cb(keyName)
+        cb?.invoke(keyName)
         return true
     }
 
     fun cancelLearning() {
-        _learningCallback.value = null
-        learnUntilMs = 0L
+        synchronized(this) {
+            _learningCallback.value = null
+            learnUntilMs = 0L
+        }
+        postEvent("Определение кнопки отменено")
     }
 
     fun exportToml(): String = TomlCodec.encode(_configFlow.value)

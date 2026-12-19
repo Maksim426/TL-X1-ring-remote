@@ -73,7 +73,7 @@ jobs:
           python -B tests/test_tlx1.py
 
   linux:
-    name: Linux (.deb + .tar.gz)
+    name: Linux (.deb + .sh + .tar.gz)
     needs: [test]
     runs-on: ubuntu-latest
     steps:
@@ -100,7 +100,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows (.exe)
+    name: Windows (Setup + .exe)
     needs: [test]
     runs-on: windows-latest
     env:
@@ -115,16 +115,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build standalone TL-X1-RingRemote-Windows.exe
+      - name: Build Windows Setup & portable .exe
         working-directory: windows
         shell: pwsh
         run: .\build-exe.ps1 -Version "${{ needs.test.outputs.version }}"
 
-      - name: Upload Windows .exe artifact
+      - name: Upload Windows .exe artifacts
         uses: actions/upload-artifact@v7
         with:
           name: tl-x1-ring-remote-windows-exe
           path: |
+            windows/dist/TL-X1-RingRemote-Setup-Windows.exe
             windows/dist/TL-X1-RingRemote-Windows.exe
             windows/dist/SHA256SUMS-windows.txt
           if-no-files-found: error
@@ -185,9 +186,10 @@ jobs:
       - name: Verify and list release assets
         run: |
           ls -lh release-assets
+          test -f release-assets/TL-X1-RingRemote-Setup-Windows.exe
           test -f release-assets/TL-X1-RingRemote-Windows.exe
           test -f release-assets/TL-X1-RingRemote-Android.apk
-          ls release-assets/*.deb release-assets/*.tar.gz
+          ls release-assets/*.deb release-assets/*-linux-installer.sh release-assets/*.tar.gz
 
       - name: Create & Publish GitHub Release
         uses: softprops/action-gh-release@v3
@@ -207,8 +209,8 @@ jobs:
 
             Поддерживаемая модель: кнопочный пульт **TL-X1** (`▲ ◄ ♡ ► ▼`, `⏻`, камера).
 
-            Готовые сборки:
-            - **Linux**: `tl-x1-ring-remote_*.deb` (Debian/Ubuntu) и `*.tar.gz` (Arch/Fedora/любой дистрибутив)
-            - **Windows**: `TL-X1-RingRemote-Windows.exe` (портативный файл, без установки)
+            Готовые сборки и установщики:
+            - **Linux (установщик)**: `tl-x1-ring-remote-*-linux-installer.sh` (универсальный установщик для любого дистрибутива), `tl-x1-ring-remote_*.deb` (Debian/Ubuntu) и `*.tar.gz` (портативный архив)
+            - **Windows (установщик)**: `TL-X1-RingRemote-Setup-Windows.exe` (мастер установки в «Пуск» и автозапуск) и `TL-X1-RingRemote-Windows.exe` (портативный файл)
             - **Android**: `TL-X1-RingRemote-Android.apk` (Android 8.0+)
           files: release-assets/*

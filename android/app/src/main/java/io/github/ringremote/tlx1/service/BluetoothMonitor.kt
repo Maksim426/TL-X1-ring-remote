@@ -16,6 +16,12 @@ data class DeviceStatus(
 )
 
 object BluetoothMonitor {
+    internal fun isTlx1DeviceName(name: String?): Boolean {
+        val raw = name?.uppercase() ?: return false
+        val compact = raw.replace("-", "").replace("_", "").replace(" ", "")
+        return raw.contains("TL-X1") || compact.contains("TLX1")
+    }
+
     fun getStatus(context: Context): DeviceStatus {
         val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
@@ -30,7 +36,7 @@ object BluetoothMonitor {
                 bm?.adapter?.bondedDevices
                     ?.mapNotNull { dev ->
                         val name = dev.name ?: return@mapNotNull null
-                        if (name.contains("TL-X1", ignoreCase = true)) name else null
+                        if (isTlx1DeviceName(name)) name else null
                     }
                     ?.sorted()
                     .orEmpty()

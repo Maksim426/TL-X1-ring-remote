@@ -33,11 +33,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +68,13 @@ fun RingRemoteScreen(
     val activeModeId by ConfigRepository.activeModeId.collectAsState()
     val lastEvent by ConfigRepository.lastEvent.collectAsState()
     val learningCallback by ConfigRepository.learningCallback.collectAsState()
+
+    LaunchedEffect(learningCallback) {
+        while (learningCallback != null) {
+            ConfigRepository.expireLearningIfNeeded()
+            delay(400L)
+        }
+    }
 
     var selectedModeIdx by remember { mutableStateOf(0) }
     var selectedSlot by remember { mutableStateOf("up") }
@@ -273,11 +282,12 @@ fun RingRemoteScreen(
                                         ConfigRepository.cancelLearning()
                                     } else {
                                         val slotSnapshot = selectedSlot
+                                        val slotLabel = slotTitle
                                         ConfigRepository.startLearning { learnedKey ->
                                             ConfigRepository.update(context) { latest ->
                                                 val oldKey = latest.keymap[slotSnapshot]
                                                 val updatedKm = latest.keymap.toMutableMap().apply { put(slotSnapshot, learnedKey) }
-                                                val updatedBtns = latest.buttons.toMutableMap().apply { putIfAbsent(learnedKey, slotSnapshot) }
+                                                val updatedBtns = latest.buttons.toMutableMap().apply { putIfAbsent(learnedKey, slotLabel) }
                                                 val updatedModes = latest.modes.map { m ->
                                                     val mb = m.buttons.toMutableMap()
                                                     if (oldKey != null && (mb[learnedKey].isNullOrBlank() || mb[learnedKey] == "none")) {
@@ -285,7 +295,18 @@ fun RingRemoteScreen(
                                                     }
                                                     m.copy(buttons = mb)
                                                 }
-                                                latest.copy(keymap = updatedKm, buttons = updatedBtns, modes = updatedModes)
+                                                val otherKeys = updatedKm.filterKeys { it != slotSnapshot }.values
+                                                val updatedSettings = if (oldKey != null && latest.settings.modeButton == oldKey && oldKey !in otherKeys) {
+                                                    latest.settings.copy(modeButton = learnedKey)
+                                                } else {
+                                                    latest.settings
+                                                }
+                                                latest.copy(
+                                                    settings = updatedSettings,
+                                                    keymap = updatedKm,
+                                                    buttons = updatedBtns,
+                                                    modes = updatedModes
+                                                )
                                             }
                                         }
                                     }

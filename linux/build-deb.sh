@@ -95,12 +95,52 @@ mkdir -p "$OUT_DIR"
 dpkg-deb --build --root-owner-group "$BUILD_ROOT" "$OUT_DIR/${PKG_NAME}_${VERSION}_all.deb"
 rm -rf "$BUILD_ROOT"
 
-# Портативный архив для любого дистрибутива (Arch, Fedora, NixOS и т.д.)
-tar -czf "$OUT_DIR/${PKG_NAME}-${VERSION}-linux.tar.gz" \
+# 1. Портативный архив для любого дистрибутива (Arch, Fedora, NixOS и т.д.)
+TAR_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-linux.tar.gz"
+tar -czf "$TAR_PATH" \
   -C "$SRC_DIR/.." \
   --exclude="linux/dist" \
   --exclude="linux/__pycache__" \
   linux
+
+# 2. Единый самораспаковывающийся установщик .sh (для любого Linux)
+INSTALLER_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-linux-installer.sh"
+cat > "$INSTALLER_PATH" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+TMP_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+HAS_UDEV_FLAG=0
+SKIP_DEFAULT_UDEV=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-udev|--without-udev) HAS_UDEV_FLAG=1 ;;
+    --uninstall|-h|--help) SKIP_DEFAULT_UDEV=1 ;;
+  esac
+done
+
+if [[ "$HAS_UDEV_FLAG" -eq 1 || "$SKIP_DEFAULT_UDEV" -eq 1 ]]; then
+  PASS_ARGS=("$@")
+else
+  if ! command -v sudo >/dev/null 2>&1 && [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    PASS_ARGS=("--without-udev" "$@")
+  else
+    PASS_ARGS=("--with-udev" "$@")
+  fi
+fi
+
+awk '/^__ARCHIVE_BELOW__$/{flag=1;next} flag{print}' "$0" | base64 -d | tar -xz -C "$TMP_DIR"
+exec bash "$TMP_DIR/linux/install.sh" "${PASS_ARGS[@]}"
+
+__ARCHIVE_BELOW__
+EOF
+base64 "$TAR_PATH" >> "$INSTALLER_PATH"
+chmod 755 "$INSTALLER_PATH"
 
 echo "Собраны пакеты:"
 ls -lh "$OUT_DIR"

@@ -62,9 +62,11 @@ class RingAccessibilityService : AccessibilityService() {
         // Защита от повторного перехвата программно инжектированных событий без физического устройства
         if (event.device == null && event.deviceId < 0) return false
 
-        val isTlx1Device = event.device?.name?.contains("TL-X1", ignoreCase = true) == true
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (isTlx1Device || keyName !in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
+        val isTlx1Device = BluetoothMonitor.isTlx1DeviceName(event.device?.name)
+        val isExternalDevice = event.device != null && !event.device!!.isVirtual &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || event.device!!.isExternal)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && ConfigRepository.isLearning()) {
+            if (isTlx1Device || isExternalDevice || keyName !in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
                 if (ConfigRepository.consumeLearning(keyName)) {
                     return true
                 }
@@ -74,7 +76,7 @@ class RingAccessibilityService : AccessibilityService() {
         val modeBtn = cfg.settings.modeButton
         val mapped = cfg.keymap.values.contains(keyName) || keyName == modeBtn
         if (!mapped) return false
-        if (!isTlx1Device && keyName in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
+        if (!isTlx1Device && !isExternalDevice && keyName in setOf("KEY_VOLUMEUP", "KEY_VOLUMEDOWN", "KEY_POWER")) {
             return false
         }
 
@@ -228,23 +230,51 @@ class RingAccessibilityService : AccessibilityService() {
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun androidKeyToRingKey(code: Int): String? = when (code) {
-        KeyEvent.KEYCODE_VOLUME_UP -> "KEY_VOLUMEUP"
-        KeyEvent.KEYCODE_VOLUME_DOWN -> "KEY_VOLUMEDOWN"
-        KeyEvent.KEYCODE_VOLUME_MUTE -> "KEY_MUTE"
-        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "KEY_PLAYPAUSE"
-        KeyEvent.KEYCODE_MEDIA_NEXT -> "KEY_NEXTSONG"
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "KEY_PREVIOUSSONG"
-        KeyEvent.KEYCODE_CAMERA -> "KEY_CAMERA"
-        KeyEvent.KEYCODE_POWER -> "KEY_POWER"
-        KeyEvent.KEYCODE_DPAD_UP -> "KEY_UP"
-        KeyEvent.KEYCODE_DPAD_DOWN -> "KEY_DOWN"
-        KeyEvent.KEYCODE_DPAD_LEFT -> "KEY_LEFT"
-        KeyEvent.KEYCODE_DPAD_RIGHT -> "KEY_RIGHT"
-        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "KEY_ENTER"
-        KeyEvent.KEYCODE_BACK -> "KEY_BACK"
-        KeyEvent.KEYCODE_HOME -> "KEY_HOMEPAGE"
-        KeyEvent.KEYCODE_MENU -> "KEY_MENU"
-        else -> null
+    private fun androidKeyToRingKey(code: Int): String? {
+        if (code <= 0 || code == KeyEvent.KEYCODE_UNKNOWN) return null
+        return when (code) {
+            KeyEvent.KEYCODE_VOLUME_UP -> "KEY_VOLUMEUP"
+            KeyEvent.KEYCODE_VOLUME_DOWN -> "KEY_VOLUMEDOWN"
+            KeyEvent.KEYCODE_VOLUME_MUTE -> "KEY_MUTE"
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> "KEY_PLAYPAUSE"
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "KEY_PLAY"
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> "KEY_PAUSE"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "KEY_NEXTSONG"
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "KEY_PREVIOUSSONG"
+            KeyEvent.KEYCODE_MEDIA_STOP -> "KEY_STOPCD"
+            KeyEvent.KEYCODE_CAMERA -> "KEY_CAMERA"
+            KeyEvent.KEYCODE_POWER -> "KEY_POWER"
+            KeyEvent.KEYCODE_DPAD_UP -> "KEY_UP"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "KEY_DOWN"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "KEY_LEFT"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "KEY_RIGHT"
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "KEY_ENTER"
+            KeyEvent.KEYCODE_ESCAPE -> "KEY_ESC"
+            KeyEvent.KEYCODE_SPACE -> "KEY_SPACE"
+            KeyEvent.KEYCODE_TAB -> "KEY_TAB"
+            KeyEvent.KEYCODE_DEL -> "KEY_BACKSPACE"
+            KeyEvent.KEYCODE_FORWARD_DEL -> "KEY_DELETE"
+            KeyEvent.KEYCODE_PAGE_UP -> "KEY_PAGEUP"
+            KeyEvent.KEYCODE_PAGE_DOWN -> "KEY_PAGEDOWN"
+            KeyEvent.KEYCODE_MOVE_HOME -> "KEY_HOME"
+            KeyEvent.KEYCODE_MOVE_END -> "KEY_END"
+            KeyEvent.KEYCODE_ZOOM_IN -> "KEY_ZOOMIN"
+            KeyEvent.KEYCODE_ZOOM_OUT -> "KEY_ZOOMOUT"
+            KeyEvent.KEYCODE_BACK -> "KEY_BACK"
+            KeyEvent.KEYCODE_HOME -> "KEY_HOMEPAGE"
+            KeyEvent.KEYCODE_MENU -> "KEY_MENU"
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> "KEY_${('A' + (code - KeyEvent.KEYCODE_A))}"
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "KEY_${code - KeyEvent.KEYCODE_0}"
+            in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "KEY_F${code - KeyEvent.KEYCODE_F1 + 1}"
+            else -> {
+                val raw = KeyEvent.keyCodeToString(code)
+                if (raw.startsWith("KEYCODE_")) {
+                    val suffix = raw.removePrefix("KEYCODE_").replace(Regex("[^A-Za-z0-9_]"), "_")
+                    "KEY_$suffix"
+                } else {
+                    "ANDROID_$code"
+                }
+            }
+        }
     }
 }

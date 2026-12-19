@@ -190,6 +190,9 @@ def _make_fake_win_input():
 
     mod.KeyboardHook = FakeHook
     mod.detect_tlx1_devices = lambda: []
+    mod.is_known_key = lambda k: k.strip().upper() in mod.KEY_TO_VK or (
+        k.strip().upper().startswith("VK_") and len(k.strip()) > 3
+    )
     mod.send_key_combo = lambda keys: mod.sent_keys.append(list(keys))
     mod.send_text = lambda text: mod.sent_texts.append(text)
     mod.send_click = lambda btn: mod.sent_clicks.append(btn)
@@ -473,6 +476,16 @@ class LinuxRingDaemonTests(unittest.TestCase):
         )
         self.assertIsNone(self.daemon._ring_role(other_dev))
 
+        tlx1_variants = SimpleNamespace(
+            phys="bt/tlx1",
+            name="BLE TLX1 Remote",
+            info=SimpleNamespace(vendor=1, product=2),
+            capabilities=lambda absinfo=False: {self.ec.EV_KEY: [self.ec.KEY_VOLUMEUP]},
+        )
+        self.assertEqual(self.daemon._ring_role(tlx1_variants), "keys")
+        self.assertTrue(self.daemon._matches_prefix("tl-x1 shutter"))
+        self.assertFalse(self.daemon._matches_prefix("Logitech MX Keys"))
+
     def test_handle_rel_hires_no_double_count_and_per_fd_detent(self):
         info_a = self._dev_info(fd=10, role="wheel", has_hires_v=True)
         info_b = self._dev_info(fd=11, role="wheel", has_hires_v=True)
@@ -711,6 +724,15 @@ class WindowsServiceTests(unittest.TestCase):
         self.assertIsNone(self.svc.learn_callback)
         self.assertIn("истекло", self.svc.last_event)
 
+        # Learn mode must capture button even if background interception is paused
+        captured.clear()
+        self.svc.cfg["settings"]["intercept_enabled"] = False
+        self.svc.start_learn(captured.append)
+        self.assertTrue(self.svc._on_key_event("KEY_PAUSE", True))
+        time.sleep(0.05)
+        self.assertEqual(captured, ["KEY_PAUSE"])
+        self.assertIsNone(self.svc.learn_callback)
+
     def test_empty_and_unknown_actions_set_error_event(self):
         self.svc.perform("exec:   ")
         self.assertIn("exec", self.svc.last_event)
@@ -720,6 +742,38 @@ class WindowsServiceTests(unittest.TestCase):
         self.assertIn("URL", self.svc.last_event)
         self.svc.perform("key:KEY_NO_SUCH")
         self.assertIn("KEY_NO_SUCH", self.svc.last_event)
+
+
+class WindowsInputModuleTests(unittest.TestCase):
+    def setUp(self):
+        self.wi = _load_module("tlx1_real_win_input", ROOT / "windows" / "win_input.py")
+
+    def test_vk_mappings_and_hex_resolution(self):
+        self.assertEqual(self.wi.VK_TO_KEY[0xB4], "KEY_CAMERA")
+        self.assertEqual(self.wi.VK_TO_KEY[0x5F], "KEY_POWER")
+        self.assertEqual(self.wi.resolve_vk("KEY_PAUSE"), 0x13)
+        self.assertEqual(self.wi.resolve_vk("VK_5D"), 0x5D)
+        self.assertTrue(self.wi.is_known_key("VK_AA"))
+        self.assertFalse(self.wi.is_known_key("KEY_NO_SUCH"))
+
+    def test_detect_tlx1_devices_hid_variants(self):
+        fake_hid = types.ModuleType("hid")
+        fake_hid.enumerate = lambda: [
+            {"product_string": "Logitech Mouse", "manufacturer_string": "Logitech"},
+            {"product_string": "BLE TLX1 Shutter", "manufacturer_string": ""},
+            {"product_string": "Consumer Control", "manufacturer_string": "TL-X1 Remote"},
+        ]
+        orig_hid = sys.modules.get("hid")
+        sys.modules["hid"] = fake_hid
+        try:
+            with patch.object(self.wi, "_detect_bluetooth_connected_tlx1", return_value=[]):
+                devs = self.wi.detect_tlx1_devices()
+        finally:
+            if orig_hid is None:
+                sys.modules.pop("hid", None)
+            else:
+                sys.modules["hid"] = orig_hid
+        self.assertEqual(devs, ["BLE TLX1 Shutter", "Consumer Control"])
 
 
 if __name__ == "__main__":

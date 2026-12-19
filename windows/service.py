@@ -178,9 +178,6 @@ class WindowsRingService:
     def _on_key_event(self, kname: str, is_down: bool) -> bool:
         now = time.monotonic()
         with self._lock:
-            if not self.settings.get("intercept_enabled", True):
-                return False
-
             if self.learn_callback is not None and is_down:
                 if self.learn_until and now >= self.learn_until:
                     self.learn_callback = None
@@ -190,9 +187,18 @@ class WindowsRingService:
                     self.learn_callback = None
                     self.learn_until = 0.0
                     self.last_event = f"Определена кнопка: {kname}"
-                    threading.Thread(target=cb, args=(kname,), daemon=True).start()
-                    threading.Thread(target=self._emit_state, daemon=True).start()
+
+                    def _finish_learn():
+                        try:
+                            cb(kname)
+                        finally:
+                            self._emit_state()
+
+                    threading.Thread(target=_finish_learn, daemon=True).start()
                     return True
+
+            if not self.settings.get("intercept_enabled", True):
+                return False
 
             mode_btn = self.settings.get("mode_button", "")
             mapped_keys = set(self.cfg["keymap"].values())
@@ -248,7 +254,7 @@ class WindowsRingService:
                 self._set_brightness_delta(-10)
             elif head == "key":
                 keys = [k.strip() for k in rest.split("+") if k.strip()]
-                unknown = [k for k in keys if k.upper() not in WI.KEY_TO_VK]
+                unknown = [k for k in keys if not WI.is_known_key(k)]
                 if unknown:
                     self.last_event = f"Неизвестная клавиша: {', '.join(unknown)}"
                     self._emit_state()

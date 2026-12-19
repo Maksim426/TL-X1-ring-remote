@@ -628,6 +628,8 @@ class RingApp(Adw.Application):
         self._flash_inited = False
         self._last_flash = None
         self._learn_slot = None
+        self._learn_started_at = 0.0
+        self._learn_seen_active = False
         self._last_learned_seq = 0
         self._dpad_cells = {}
         self._dpad_slot = None
@@ -849,6 +851,8 @@ class RingApp(Adw.Application):
     def _cancel_learn_if_active(self):
         if self._learn_slot is not None:
             self._learn_slot = None
+            self._learn_seen_active = False
+            self._learn_started_at = 0.0
             C.send_cmd({"cmd": "learn_cancel"})
 
     def _on_close_request(self, *_):
@@ -1190,6 +1194,8 @@ class RingApp(Adw.Application):
             self.set_subtitle("Сначала запустите демон (Настройки -> Автозапуск вкл.)")
             return
         self._learn_slot = self._dpad_slot
+        self._learn_started_at = time.monotonic()
+        self._learn_seen_active = False
         self._learn_btn.set_label("Отмена (нажмите на пульте...)")
         C.send_cmd({"cmd": "learn_once"})
 
@@ -1713,16 +1719,23 @@ class RingApp(Adw.Application):
             self.status_label.set_text(txt)
 
         lseq = st.get("learned_seq", 0)
+        if self._learn_slot and st.get("learning"):
+            self._learn_seen_active = True
+
         if self._learn_slot and lseq != self._last_learned_seq and st.get("learned_key"):
             self._last_learned_seq = lseq
             new_key = st["learned_key"]
             slot = self._learn_slot
             self._learn_slot = None
+            self._learn_seen_active = False
+            self._learn_started_at = 0.0
             old_key = self.cfg["keymap"][slot]
             dup_slot = next((s for s, k in self.cfg["keymap"].items() if s != slot and k == new_key), None)
             self.cfg["keymap"][slot] = new_key
             if slot in self._dpad_cells:
                 self.cfg["buttons"].setdefault(new_key, self._dpad_cells[slot]["label"])
+            if self.cfg["settings"].get("mode_button") == old_key and not dup_slot:
+                self.cfg["settings"]["mode_button"] = new_key
             for m in self.cfg["modes"]:
                 if new_key not in m["buttons"] or m["buttons"][new_key] == "none":
                     m["buttons"][new_key] = m["buttons"].get(old_key, "none")
@@ -1731,6 +1744,7 @@ class RingApp(Adw.Application):
                 self._save_src = 0
             try:
                 self._save_config_guarded()
+                C.send_cmd({"cmd": "reload"})
             except Exception as e:
                 self.set_subtitle(f"Ошибка сохранения: {e}")
             if slot in self._dpad_cells:
@@ -1742,8 +1756,12 @@ class RingApp(Adw.Application):
                 self.set_subtitle(f"Привязано к {new_key} (совпадает со слотом {dup_slot})")
             else:
                 self.set_subtitle(f"Кнопка привязана к {new_key}")
-        elif self._learn_slot and not st.get("learning"):
+        elif self._learn_slot and not st.get("learning") and (
+            self._learn_seen_active or (time.monotonic() - self._learn_started_at > 2.5)
+        ):
             self._learn_slot = None
+            self._learn_seen_active = False
+            self._learn_started_at = 0.0
             if self._learn_btn is not None:
                 self._learn_btn.set_label("Определить кнопку с пульта")
             self.set_subtitle("Ожидание кнопки завершено")

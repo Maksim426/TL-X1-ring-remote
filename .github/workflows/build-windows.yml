@@ -27,7 +27,7 @@ jobs:
       - name: Run Python unit tests
         shell: pwsh
         run: python -B tests/test_tlx1.py
-      - name: Build Windows .exe
+      - name: Build Windows Setup & portable .exe
         working-directory: windows
         shell: pwsh
         run: .\build-exe.ps1 -Version 1.0.0
@@ -35,6 +35,7 @@ jobs:
         with:
           name: tl-x1-ring-remote-windows-exe
           path: |
+            windows/dist/TL-X1-RingRemote-Setup-Windows.exe
             windows/dist/TL-X1-RingRemote-Windows.exe
             windows/dist/SHA256SUMS-windows.txt
           if-no-files-found: error

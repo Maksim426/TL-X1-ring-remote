@@ -133,13 +133,13 @@ def run_diagnostics() -> int:
     found = []
     try:
         txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
-        prefix = re.escape(C.DEVICE_PREFIX)
         for block in txt.split("\n\n"):
-            if C.DEVICE_PREFIX not in block:
-                continue
-            m = re.search(rf'N: Name="({prefix}[^"]*)"', block)
+            m = re.search(r'N: Name="([^"]*)"', block)
             h = re.search(r"H: Handlers=([^\n]+)", block)
-            if m and h:
+            if not m or not h:
+                continue
+            upper = m.group(1).upper()
+            if "TL-X1" in upper or "TLX1" in upper:
                 found.append((m.group(1), h.group(1)))
     except OSError:
         pass
@@ -307,8 +307,9 @@ class RingDaemon:
 
     # -------------------------------------------------------------- scanning
     def _matches_prefix(self, name: str) -> bool:
-        p = C.DEVICE_PREFIX
-        return name == p or name.startswith((p + " ", p + "-", p + "_"))
+        upper = (name or "").upper()
+        p = C.DEVICE_PREFIX.upper()
+        return p in upper or p.replace("-", "") in upper
 
     def _is_self_device(self, dev) -> bool:
         phys = getattr(dev, "phys", "") or ""
@@ -342,13 +343,10 @@ class RingDaemon:
             txt = Path("/proc/bus/input/devices").read_text(errors="ignore")
         except OSError:
             return paths
-        prefix = re.escape(C.DEVICE_PREFIX)
         for block in txt.split("\n\n"):
-            if C.DEVICE_PREFIX not in block:
-                continue
-            m = re.search(rf'N: Name="({prefix}[^"]*)"', block)
+            m = re.search(r'N: Name="([^"]*)"', block)
             h = re.search(r"H: Handlers=([^\n]+)", block)
-            if not m or not h:
+            if not m or not h or not self._matches_prefix(m.group(1)):
                 continue
             for tok in h.group(1).split():
                 if tok.startswith("event"):

@@ -25,14 +25,29 @@ KEY_TO_VK: dict[str, int] = {
     "KEY_WWW": 0xAC,
     "KEY_MENU": 0x5D,
     "KEY_POWER": 0x5F,     # VK_SLEEP (fallback)
+    "KEY_SLEEP": 0x5F,
     "KEY_CAMERA": 0xB4,    # VK_LAUNCH_MAIL (mapped only when intercepted)
+    "KEY_MAIL": 0xB4,
+    "KEY_MEDIA": 0xB5,
+    "KEY_CONFIG": 0xB6,
+    "KEY_CALC": 0xB7,
+    "KEY_SEARCH": 0xAA,
+    "KEY_BOOKMARKS": 0xAB,
+    "KEY_REFRESH": 0xA8,
+    "KEY_STOP": 0xA9,
     "KEY_ENTER": 0x0D,
     "KEY_KPENTER": 0x0D,
     "KEY_ESC": 0x1B,
     "KEY_SPACE": 0x20,
     "KEY_TAB": 0x09,
     "KEY_BACKSPACE": 0x08,
+    "KEY_CLEAR": 0x0C,
+    "KEY_PAUSE": 0x13,
+    "KEY_SELECT": 0x29,
+    "KEY_PRINT": 0x2A,
+    "KEY_EXECUTE": 0x2B,
     "KEY_DELETE": 0x2E,
+    "KEY_HELP": 0x2F,
     "KEY_INSERT": 0x2D,
     "KEY_HOME": 0x24,
     "KEY_END": 0x23,
@@ -51,6 +66,8 @@ KEY_TO_VK: dict[str, int] = {
     "KEY_LEFTMETA": 0x5B,
     "KEY_RIGHTMETA": 0x5C,
     "KEY_CAPSLOCK": 0x14,
+    "KEY_NUMLOCK": 0x90,
+    "KEY_SCROLLLOCK": 0x91,
     "KEY_SYSRQ": 0x2C,
     "KEY_MINUS": 0xBD,
     "KEY_EQUAL": 0xBB,
@@ -63,6 +80,11 @@ KEY_TO_VK: dict[str, int] = {
     "KEY_COMMA": 0xBC,
     "KEY_DOT": 0xBE,
     "KEY_SLASH": 0xBF,
+    "KEY_KPASTERISK": 0x6A,
+    "KEY_KPPLUS": 0x6B,
+    "KEY_KPMINUS": 0x6D,
+    "KEY_KPDOT": 0x6E,
+    "KEY_KPSLASH": 0x6F,
     "KEY_ZOOMIN": 0xFB,
     "KEY_ZOOMOUT": 0xFA,
 }
@@ -70,6 +92,7 @@ for _c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
     KEY_TO_VK[f"KEY_{_c}"] = ord(_c)
 for _d in range(10):
     KEY_TO_VK[f"KEY_{_d}"] = 0x30 + _d
+    KEY_TO_VK[f"KEY_KP{_d}"] = 0x60 + _d
 for _f in range(1, 13):
     KEY_TO_VK[f"KEY_F{_f}"] = 0x6F + _f
 
@@ -81,6 +104,8 @@ VK_TO_KEY[0x0D] = "KEY_ENTER"
 VK_TO_KEY[0x10] = "KEY_LEFTSHIFT"
 VK_TO_KEY[0x11] = "KEY_LEFTCTRL"
 VK_TO_KEY[0x12] = "KEY_LEFTALT"
+VK_TO_KEY[0x5F] = "KEY_POWER"
+VK_TO_KEY[0xAC] = "KEY_HOMEPAGE"
 VK_TO_KEY[0xAF] = "KEY_VOLUMEUP"
 VK_TO_KEY[0xAE] = "KEY_VOLUMEDOWN"
 VK_TO_KEY[0xAD] = "KEY_MUTE"
@@ -88,6 +113,7 @@ VK_TO_KEY[0xB0] = "KEY_NEXTSONG"
 VK_TO_KEY[0xB1] = "KEY_PREVIOUSSONG"
 VK_TO_KEY[0xB2] = "KEY_STOPCD"
 VK_TO_KEY[0xB3] = "KEY_PLAYPAUSE"
+VK_TO_KEY[0xB4] = "KEY_CAMERA"
 
 if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -186,9 +212,28 @@ def _send_inputs(items: list):
     user32.SendInput(len(items), arr, ctypes.sizeof(INPUT))
 
 
+def resolve_vk(name: str) -> int | None:
+    key = (name or "").strip().upper()
+    if key in KEY_TO_VK:
+        return KEY_TO_VK[key]
+    if key.startswith("VK_"):
+        raw = key[3:]
+        try:
+            vk = int(raw, 16)
+            if 1 <= vk <= 0xFE:
+                return vk
+        except ValueError:
+            return None
+    return None
+
+
+def is_known_key(name: str) -> bool:
+    return resolve_vk(name) is not None
+
+
 def send_key_combo(key_names: list[str], hold_s: float = 0.03):
     """Отправляет клавишу или сочетание клавиш (например ['KEY_LEFTCTRL', 'KEY_C'])."""
-    vks = [KEY_TO_VK[k.strip().upper()] for k in key_names if k.strip().upper() in KEY_TO_VK]
+    vks = [vk for k in key_names if (vk := resolve_vk(k)) is not None]
     if not vks or not IS_WINDOWS:
         return
     downs = []
@@ -247,20 +292,112 @@ def send_scroll(direction: str, amount: int = 3, invert: bool = False):
     _send_inputs([item])
 
 
+def _is_tlx1_label(text: str) -> bool:
+    norm = (text or "").upper()
+    compact = norm.replace("-", "").replace("_", "").replace(" ", "")
+    return "TL-X1" in norm or "TLX1" in compact
+
+
+def _detect_bluetooth_connected_tlx1() -> list[str]:
+    """Резервный поиск подключённого BLE/BT пульта TL-X1 через Win32 Bluetooth API."""
+    if not IS_WINDOWS:
+        return []
+    found: list[str] = []
+    try:
+        bth = ctypes.WinDLL("bthprops.cpl", use_last_error=True)
+
+        class SYSTEMTIME(ctypes.Structure):
+            _fields_ = [
+                ("wYear", wintypes.WORD),
+                ("wMonth", wintypes.WORD),
+                ("wDayOfWeek", wintypes.WORD),
+                ("wDay", wintypes.WORD),
+                ("wHour", wintypes.WORD),
+                ("wMinute", wintypes.WORD),
+                ("wSecond", wintypes.WORD),
+                ("wMilliseconds", wintypes.WORD),
+            ]
+
+        class BLUETOOTH_DEVICE_SEARCH_PARAMS(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("fReturnAuthenticated", wintypes.BOOL),
+                ("fReturnRemembered", wintypes.BOOL),
+                ("fReturnUnknown", wintypes.BOOL),
+                ("fReturnConnected", wintypes.BOOL),
+                ("fIssueInquiry", wintypes.BOOL),
+                ("cTimeoutMultiplier", ctypes.c_ubyte),
+                ("hRadio", wintypes.HANDLE),
+            ]
+
+        class BLUETOOTH_DEVICE_INFO(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("Address", ctypes.c_uint64),
+                ("ulClassofDevice", wintypes.DWORD),
+                ("fConnected", wintypes.BOOL),
+                ("fRemembered", wintypes.BOOL),
+                ("fAuthenticated", wintypes.BOOL),
+                ("stLastSeen", SYSTEMTIME),
+                ("stLastUsed", SYSTEMTIME),
+                ("szName", ctypes.c_wchar * 248),
+            ]
+
+        bth.BluetoothFindFirstDevice.argtypes = [
+            ctypes.POINTER(BLUETOOTH_DEVICE_SEARCH_PARAMS),
+            ctypes.POINTER(BLUETOOTH_DEVICE_INFO),
+        ]
+        bth.BluetoothFindFirstDevice.restype = wintypes.HANDLE
+        bth.BluetoothFindNextDevice.argtypes = [wintypes.HANDLE, ctypes.POINTER(BLUETOOTH_DEVICE_INFO)]
+        bth.BluetoothFindNextDevice.restype = wintypes.BOOL
+        bth.BluetoothFindDeviceClose.argtypes = [wintypes.HANDLE]
+        bth.BluetoothFindDeviceClose.restype = wintypes.BOOL
+
+        params = BLUETOOTH_DEVICE_SEARCH_PARAMS(
+            dwSize=ctypes.sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS),
+            fReturnAuthenticated=True,
+            fReturnRemembered=True,
+            fReturnUnknown=False,
+            fReturnConnected=True,
+            fIssueInquiry=False,
+            cTimeoutMultiplier=0,
+            hRadio=None,
+        )
+        info = BLUETOOTH_DEVICE_INFO(dwSize=ctypes.sizeof(BLUETOOTH_DEVICE_INFO))
+        handle = bth.BluetoothFindFirstDevice(ctypes.byref(params), ctypes.byref(info))
+        if handle:
+            try:
+                while True:
+                    name = (info.szName or "").strip()
+                    if info.fConnected and _is_tlx1_label(name) and name not in found:
+                        found.append(name)
+                    if not bth.BluetoothFindNextDevice(handle, ctypes.byref(info)):
+                        break
+            finally:
+                bth.BluetoothFindDeviceClose(handle)
+    except Exception:
+        pass
+    return found
+
+
 def detect_tlx1_devices() -> list[str]:
-    """Ищет подключённые HID-интерфейсы TL-X1 (через hidapi, если доступен)."""
+    """Ищет подключённые HID и Bluetooth-интерфейсы TL-X1."""
     found: list[str] = []
     try:
         import hid  # type: ignore
 
         for dev in hid.enumerate():
-            prod = str(dev.get("product_string") or "")
-            if "TL-X1" in prod.upper():
-                label = prod.strip()
+            prod = str(dev.get("product_string") or "").strip()
+            mfg = str(dev.get("manufacturer_string") or "").strip()
+            if _is_tlx1_label(prod) or _is_tlx1_label(mfg):
+                label = prod or mfg or "TL-X1"
                 if label not in found:
                     found.append(label)
     except Exception:
         pass
+    for name in _detect_bluetooth_connected_tlx1():
+        if name not in found:
+            found.append(name)
     return found
 
 

@@ -29,7 +29,7 @@ jobs:
           bash -n linux/ring-remote linux/install.sh linux/uninstall.sh linux/build-deb.sh
           python -m py_compile linux/config.py linux/ringd.py linux/gui.py tests/test_tlx1.py
           python -B tests/test_tlx1.py
-      - name: Build Linux packages (.deb + .tar.gz)
+      - name: Build Linux packages (.deb + .sh installer + .tar.gz)
         working-directory: linux
         run: |
           chmod +x build-deb.sh install.sh uninstall.sh ring-remote

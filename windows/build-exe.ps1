@@ -12,7 +12,7 @@ function Assert-ExitCode {
   }
 }
 
-Write-Host "==> Сборка Пульт TL-X1 Windows (.exe) v$Version"
+Write-Host "==> Сборка Пульт TL-X1 Windows (.exe + Setup) v$Version"
 python -m pip install --upgrade pip
 Assert-ExitCode "pip upgrade"
 
@@ -44,10 +44,45 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
 Assert-ExitCode "PyInstaller"
 
 $exePath = "dist/TL-X1-RingRemote-Windows.exe"
-if (Test-Path $exePath) {
-  $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
-  "$hash  TL-X1-RingRemote-Windows.exe" | Out-File -Encoding ascii "dist/SHA256SUMS-windows.txt"
-  Write-Host "==> Готово: $exePath"
-} else {
+if (-not (Test-Path $exePath)) {
   throw "Не удалось собрать TL-X1-RingRemote-Windows.exe"
 }
+
+$isccCandidates = @(
+  (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+  "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+  "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$iscc = $isccCandidates | Select-Object -First 1
+if (-not $iscc -and (Get-Command "choco" -ErrorAction SilentlyContinue)) {
+  Write-Host "==> Установка Inno Setup 6 через Chocolatey..."
+  choco install innosetup -y --no-progress
+  Assert-ExitCode "choco install innosetup"
+  $isccCandidates = @(
+    (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+  ) | Where-Object { $_ -and (Test-Path $_) }
+  $iscc = $isccCandidates | Select-Object -First 1
+}
+
+if (-not $iscc) {
+  throw "Не найден компилятор установщика Inno Setup (ISCC.exe)"
+}
+
+& $iscc "/DAppVersion=$Version" "installer.iss"
+Assert-ExitCode "Inno Setup (ISCC.exe)"
+
+$setupPath = "dist/TL-X1-RingRemote-Setup-Windows.exe"
+if (-not (Test-Path $setupPath)) {
+  throw "Не удалось собрать TL-X1-RingRemote-Setup-Windows.exe"
+}
+
+$sums = @(
+  "$((Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower())  TL-X1-RingRemote-Windows.exe",
+  "$((Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower())  TL-X1-RingRemote-Setup-Windows.exe"
+)
+$sums | Out-File -Encoding ascii "dist/SHA256SUMS-windows.txt"
+Write-Host "==> Готово: $exePath и $setupPath"

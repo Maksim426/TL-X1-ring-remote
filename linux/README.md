@@ -17,7 +17,16 @@
 
 ## Быстрая установка
 
-### Из исходников (Arch, Fedora, Debian, Ubuntu)
+### Универсальный установщик `.sh` (Arch, Fedora, openSUSE, Debian, Ubuntu)
+
+```bash
+chmod +x tl-x1-ring-remote-*-linux-installer.sh
+./tl-x1-ring-remote-*-linux-installer.sh
+```
+
+Удаление: `./tl-x1-ring-remote-*-linux-installer.sh --uninstall`
+
+### Из исходников
 
 ```bash
 chmod +x install.sh
