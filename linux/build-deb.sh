@@ -68,7 +68,7 @@ Priority: optional
 Architecture: all
 Depends: python3 (>= 3.11), python3-evdev, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: wireplumber | pulseaudio-utils, brightnessctl, wtype | xdotool, libnotify-bin, xdg-utils
-Maintainer: TL-X1 Ring Remote Contributors
+Maintainer: Maksim Polienko <maksimpoliebko100@gmail.com>
 Description: Управление 7-кнопочным Bluetooth-пультом TL-X1
  Перехватывает нажатия физических кнопок пульта TL-X1 (▲ ◄ ♡ ► ▼, ⏻, камера),
  поддерживает режимы, удержание смены режима и автоповтор через uinput.
