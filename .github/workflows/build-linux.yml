@@ -32,14 +32,28 @@ jobs:
           python -B tests/test_tlx1.py
       - name: Build Linux packages (.deb + .sh installer + .tar.gz)
         working-directory: linux
+        shell: bash
         run: |
+          shopt -s nullglob
           chmod +x build-deb.sh install.sh uninstall.sh ring-remote
           rm -rf "$PWD/dist"
           ./build-deb.sh "1.0.${{ github.run_number }}" "$PWD/dist"
-          for inst in "$PWD/dist"/*-linux-installer.sh; do
-            "$inst" --help >/dev/null
-          done
-          cd dist && rm -f SHA256SUMS-linux.txt && sha256sum * > SHA256SUMS-linux.txt
+          debs=("$PWD/dist"/*.deb)
+          tars=("$PWD/dist"/*.tar.gz)
+          installers=("$PWD/dist"/*-linux-installer.sh)
+          test "${#debs[@]}" -eq 1
+          test "${#tars[@]}" -eq 1
+          test "${#installers[@]}" -eq 1
+          dpkg-deb --info "${debs[0]}" >/dev/null
+          tar -tzf "${tars[0]}" >/dev/null
+          "${installers[0]}" --help >/dev/null
+          FAKE_HOME="$(mktemp -d)"
+          HOME="$FAKE_HOME" bash "${installers[0]}" --without-udev --no-deps
+          test -x "$FAKE_HOME/.local/bin/ring-remote"
+          test -f "$FAKE_HOME/.local/share/ring-remote/ringd.py"
+          test -f "$FAKE_HOME/.local/share/ring-remote/gui.py"
+          rm -rf "$FAKE_HOME"
+          cd dist && rm -f SHA256SUMS-linux.txt && sha256sum *.deb *.tar.gz *-linux-installer.sh > SHA256SUMS-linux.txt && sha256sum -c SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@v7
         with:
           name: tl-x1-ring-remote-linux

@@ -32,12 +32,15 @@
 1. **Этот репозиторий (Private)** — хранит исходный код, тесты и GitHub Actions сборку.
 2. **Публичный репозиторий релизов ([`Maksim426/TL-X1-ring-remote-release`](https://github.com/Maksim426/TL-X1-ring-remote-release))** — содержит только готовые файлы для скачивания (`.exe`, `.deb`, `.sh`, `.tar.gz`, `.apk`) и контрольные суммы SHA-256.
 
-### Как включить автопубликацию релизов
-1. Создайте публичный репозиторий `https://github.com/Maksim426/TL-X1-ring-remote-release` и загрузите в него файлы из папки [`release-repo/`](release-repo/).
+### Как включить автопубликацию релизов и сайта
+1. В публичном репозитории `https://github.com/Maksim426/TL-X1-ring-remote-release` включите **GitHub Pages**: `Settings → Pages → Build and deployment → Source: Deploy from a branch → main / (root)`. (Сайт автоматически откроется по адресу `https://maksim426.github.io/TL-X1-ring-remote-release/`.)
 2. Переведите основной репозиторий с исходным кодом в **Private** (`Settings → General → Danger Zone → Change repository visibility`).
 3. Выпустите Fine-grained Personal Access Token в GitHub (`Settings → Developer settings → Personal access tokens → Fine-grained tokens`) с доступом **только к `TL-X1-ring-remote-release`** и правом **`Contents: Read and write`**.
 4. Добавьте этот токен в **приватный** репозиторий: `Settings → Secrets and variables → Actions → New repository secret` с именем **`RELEASE_REPO_TOKEN`**.
-5. При каждом `push` в `main`/`master` или запуске workflow вручную готовые сборки автоматически появятся в разделе [Releases](https://github.com/Maksim426/TL-X1-ring-remote-release/releases).
+5. При каждом `push` в `main`/`master`:
+   - `build-all.yml` собирает `.exe`, `.sh`, `.deb`, `.tar.gz`, `.apk` и SHA-256, публикует релиз **и обновляет `index.html`, `README.md`, `LICENSE` в `TL-X1-ring-remote-release`** (исходный код туда не попадает);
+   - `sync-release-site.yml` отдельно обновляет только страницу сайта за ~10 секунд при изменении файлов в `release-repo/`.
+   - Если предпочитаете деплой через GitHub Actions вместо ветки `main / (root)`, добавьте файл `release-repo/.github/workflows/deploy-pages.yml` во второй репозиторий и выберите `Source: GitHub Actions`.
 
 ### Что скачивать пользователям
 - **Linux**: `tl-x1-ring-remote-<версия>-linux-installer.sh` (универсальный установщик), `tl-x1-ring-remote_<версия>_all.deb` (Debian/Ubuntu) или `*.tar.gz`

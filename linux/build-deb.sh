@@ -7,14 +7,22 @@ VERSION="${RAW_VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9] ]]; then
   VERSION="1.0.0~${VERSION}"
 fi
-VERSION="$(printf '%s' "$VERSION" | tr -c '0-9A-Za-z.+~:-' '-')"
+VERSION="$(printf '%s' "$VERSION" | tr -c '0-9A-Za-z.+~:-' '-' | sed 's/^-*//;s/-*$//')"
+if [[ -z "$VERSION" ]]; then
+  VERSION="1.0.0"
+fi
 OUT_ARG="${2:-$SRC_DIR/dist}"
 mkdir -p "$OUT_ARG"
 OUT_DIR="$(cd "$OUT_ARG" && pwd)"
 PKG_NAME="tl-x1-ring-remote"
-BUILD_ROOT="$OUT_DIR/${PKG_NAME}_${VERSION}_all"
 
-rm -rf "$BUILD_ROOT"
+WORK_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+BUILD_ROOT="$WORK_DIR/${PKG_NAME}_${VERSION}_all"
 mkdir -p \
   "$BUILD_ROOT/DEBIAN" \
   "$BUILD_ROOT/usr/share/ring-remote" \
@@ -92,21 +100,25 @@ exit 0
 EOF
 chmod 755 "$BUILD_ROOT/DEBIAN/postinst"
 
-mkdir -p "$OUT_DIR"
-dpkg-deb --build --root-owner-group "$BUILD_ROOT" "$OUT_DIR/${PKG_NAME}_${VERSION}_all.deb"
-rm -rf "$BUILD_ROOT"
+DEB_PATH="$OUT_DIR/${PKG_NAME}_${VERSION}_all.deb"
+rm -f "$DEB_PATH"
+dpkg-deb --build --root-owner-group "$BUILD_ROOT" "$DEB_PATH"
+chmod 644 "$DEB_PATH"
 
 # 1. Портативный архив для любого дистрибутива (Arch, Fedora, NixOS и т.д.)
 SRC_NAME="$(basename "$SRC_DIR")"
-STAGE_DIR="$OUT_DIR/.stage-${VERSION}"
-rm -rf "$STAGE_DIR"
+STAGE_DIR="$WORK_DIR/tar"
 mkdir -p "$STAGE_DIR/$SRC_NAME"
-cp -a "$SRC_DIR/." "$STAGE_DIR/$SRC_NAME/"
-rm -rf "$STAGE_DIR/$SRC_NAME/dist" "$STAGE_DIR/$SRC_NAME/__pycache__"
+tar \
+  --exclude='./dist' \
+  --exclude='./__pycache__' \
+  --exclude='*.pyc' \
+  -cf - -C "$SRC_DIR" . | tar -xf - -C "$STAGE_DIR/$SRC_NAME"
 sed -i "s/^VERSION = \".*\"/VERSION = \"${VERSION}\"/" "$STAGE_DIR/$SRC_NAME/config.py"
 TAR_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-${SRC_NAME}.tar.gz"
+rm -f "$TAR_PATH"
 tar -czf "$TAR_PATH" -C "$STAGE_DIR" "$SRC_NAME"
-rm -rf "$STAGE_DIR"
+chmod 644 "$TAR_PATH"
 
 # 2. Единый самораспаковывающийся установщик .sh (для любого Linux)
 INSTALLER_PATH="$OUT_DIR/${PKG_NAME}-${VERSION}-${SRC_NAME}-installer.sh"
@@ -152,6 +164,14 @@ __ARCHIVE_BELOW__
 EOF
 base64 "$TAR_PATH" >> "$INSTALLER_PATH"
 chmod 755 "$INSTALLER_PATH"
+
+# Проверка, что все 3 файла созданы и непустые
+for f in "$DEB_PATH" "$TAR_PATH" "$INSTALLER_PATH"; do
+  if [[ ! -s "$f" ]]; then
+    echo "Ошибка: не создан файл $f" >&2
+    exit 1
+  fi
+done
 
 echo "Собраны пакеты:"
 ls -lh "$OUT_DIR"

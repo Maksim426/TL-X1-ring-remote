@@ -18,6 +18,9 @@ const SIGNING_SECRET =
   process.env.WEAVENODE_PRO_SIGNING_SECRET?.trim() ||
   crypto.randomBytes(32).toString('hex');
 
+// Admin token protects server-to-server code issuance/revocation (e.g. from the Boosty Telegram bot).
+const ADMIN_TOKEN = process.env.WEAVENODE_ADMIN_TOKEN?.trim() || '';
+
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'entitlements.json');
 if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) {
@@ -31,7 +34,9 @@ interface StoredActivation {
   maxDevices: number;
   createdAt: number;
   expiresAt: number | null;
-  source: 'env' | 'signed' | 'dev_issue';
+  source: 'env' | 'signed' | 'dev_issue' | 'bot_issue';
+  ownerId?: string;
+  revoked?: boolean;
 }
 
 interface RateBucket {
@@ -46,6 +51,7 @@ interface StoreData {
 
 const CODE_REGEX = /^[A-Z0-9]{3,5}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4,8}$/;
 const DEVICE_ID_REGEX = /^WNL-DEV-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const OWNER_ID_REGEX = /^[a-z0-9_:-]{3,64}$/i;
 
 const rateLimits = new Map<string, RateBucket>();
 
@@ -217,8 +223,8 @@ async function startServer() {
       return;
     }
     const store = readStore();
-    const record = Object.values(store.activations).find((entry) =>
-      entry.boundDevices.includes(deviceId),
+    const record = Object.values(store.activations).find(
+      (entry) => !entry.revoked && entry.boundDevices.includes(deviceId),
     );
     if (!record) {
       res.json({
@@ -315,6 +321,18 @@ async function startServer() {
         message: fail.retryAfterMs
           ? `Код не распознан. Повторная попытка через ${Math.ceil(fail.retryAfterMs / 1000)} с.`
           : 'Код доступа не найден или подпись недействительна.',
+      });
+      return;
+    }
+
+    if (existing?.revoked) {
+      const fail = registerFailure(rateKey);
+      res.status(403).json({
+        state: 'invalid',
+        mode: 'server',
+        retryAfterMs: fail.retryAfterMs,
+        failedAttempts: fail.failures,
+        message: 'Этот код доступа был отозван.',
       });
       return;
     }
@@ -428,6 +446,142 @@ async function startServer() {
       expiresAt: store.activations[codeHash].expiresAt,
       maxDevices: 1,
     });
+  });
+
+  // Fail-closed Bearer authentication helper for bot/admin routes.
+  function requireAdminAuth(req: Request, res: Response): boolean {
+    if (!ADMIN_TOKEN || ADMIN_TOKEN.length < 16) {
+      res.status(503).json({
+        ok: false,
+        message: 'WEAVENODE_ADMIN_TOKEN не настроен (минимум 16 символов).',
+      });
+      return false;
+    }
+    const header = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    if (!match || !safeEqual(match[1].trim(), ADMIN_TOKEN)) {
+      res.status(401).json({ok: false, message: 'Недействительный токен доступа.'});
+      return false;
+    }
+    return true;
+  }
+
+  app.post('/api/entitlement/admin/issue', (req: Request, res: Response) => {
+    if (!requireAdminAuth(req, res)) return;
+    const ownerId = typeof req.body?.ownerId === 'string' ? req.body.ownerId.trim() : '';
+    if (!OWNER_ID_REGEX.test(ownerId)) {
+      res.status(400).json({ok: false, message: 'Некорректный ownerId.'});
+      return;
+    }
+    const maxDevicesRaw = Number(req.body?.maxDevices ?? 1);
+    const maxDevices = Number.isFinite(maxDevicesRaw)
+      ? Math.max(1, Math.min(5, Math.round(maxDevicesRaw)))
+      : 1;
+    const ttlDaysRaw = req.body?.expiresInDays;
+    let expiresAt: number | null = null;
+    if (ttlDaysRaw !== null && ttlDaysRaw !== undefined && ttlDaysRaw !== '') {
+      const days = Number(ttlDaysRaw);
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
+        res.status(400).json({ok: false, message: 'expiresInDays должен быть от 1 до 3650.'});
+        return;
+      }
+      expiresAt = Date.now() + Math.round(days) * 24 * 60 * 60 * 1000;
+    } else {
+      expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+    }
+
+    const store = readStore();
+    const now = Date.now();
+    const activeForOwner = Object.values(store.activations).find(
+      (entry) =>
+        entry.ownerId === ownerId &&
+        !entry.revoked &&
+        (!entry.expiresAt || entry.expiresAt > now),
+    );
+    if (activeForOwner) {
+      res.json({
+        ok: true,
+        alreadyIssued: true,
+        maskedCode: activeForOwner.maskedCode,
+        expiresAt: activeForOwner.expiresAt,
+        activationCount: activeForOwner.boundDevices.length,
+        maxDevices: activeForOwner.maxDevices,
+      });
+      return;
+    }
+
+    const code = issueServerSignedCode();
+    const codeHash = sha256(code);
+    store.activations[codeHash] = {
+      codeHash,
+      maskedCode: maskCode(code),
+      boundDevices: [],
+      maxDevices,
+      createdAt: now,
+      expiresAt,
+      source: 'bot_issue',
+      ownerId,
+      revoked: false,
+    };
+    writeStore(store);
+
+    res.status(201).json({
+      ok: true,
+      alreadyIssued: false,
+      code,
+      maskedCode: maskCode(code),
+      expiresAt,
+      maxDevices,
+    });
+  });
+
+  app.get('/api/entitlement/admin/lookup', (req: Request, res: Response) => {
+    if (!requireAdminAuth(req, res)) return;
+    const ownerId = typeof req.query.ownerId === 'string' ? req.query.ownerId.trim() : '';
+    if (!OWNER_ID_REGEX.test(ownerId)) {
+      res.status(400).json({ok: false, message: 'Некорректный ownerId.'});
+      return;
+    }
+    const store = readStore();
+    const now = Date.now();
+    const activeForOwner = Object.values(store.activations).find(
+      (entry) =>
+        entry.ownerId === ownerId &&
+        !entry.revoked &&
+        (!entry.expiresAt || entry.expiresAt > now),
+    );
+    if (!activeForOwner) {
+      res.json({ok: true, found: false});
+      return;
+    }
+    res.json({
+      ok: true,
+      found: true,
+      maskedCode: activeForOwner.maskedCode,
+      expiresAt: activeForOwner.expiresAt,
+      activationCount: activeForOwner.boundDevices.length,
+      maxDevices: activeForOwner.maxDevices,
+    });
+  });
+
+  app.post('/api/entitlement/admin/revoke', (req: Request, res: Response) => {
+    if (!requireAdminAuth(req, res)) return;
+    const ownerId = typeof req.body?.ownerId === 'string' ? req.body.ownerId.trim() : '';
+    if (!OWNER_ID_REGEX.test(ownerId)) {
+      res.status(400).json({ok: false, message: 'Некорректный ownerId.'});
+      return;
+    }
+    const store = readStore();
+    let revokedCount = 0;
+    for (const entry of Object.values(store.activations)) {
+      if (entry.ownerId === ownerId && !entry.revoked) {
+        entry.revoked = true;
+        entry.boundDevices = [];
+        revokedCount += 1;
+      }
+    }
+    if (revokedCount > 0) writeStore(store);
+    res.json({ok: true, revokedCount});
   });
 
   if (!IS_PROD) {
