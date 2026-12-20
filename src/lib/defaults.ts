@@ -14,8 +14,8 @@ import type {
   ThemeSettings,
 } from '../types/app.ts';
 
-export const BOOSTY_URL = 'https://boosty.to/weavenode_lab';
-export const PRO_PRICE_RUB = 50;
+export const BOOSTY_URL = 'https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link';
+export const PRO_PRICE_RUB = 20;
 export const SCHEMA_VERSION = 2;
 
 export const RELEASE_REPO_SLUG = 'Maksim426/TL-X1-ring-remote';
@@ -54,7 +54,7 @@ export const CARD_LABELS: Record<OverviewCardId, string> = {
   devices: 'Подключение колец и MAC-защита',
   profile: 'Активный профиль и пороги',
   pad: 'Пульт TL-X1 (7 кнопок)',
-  support: 'Поддержка проекта / Pro 50 ₽',
+  support: 'Поддержка проекта / Pro 20 ₽/мес',
   events: 'Журнал сигналов',
 };
 
@@ -464,6 +464,8 @@ export function createInitialState(): PersistedAppState {
     calibrations: createDefaultCalibrations(),
     deviceId: generateDeviceId(),
     validationMode: 'server',
+    entitlementEndpoint: '',
+    lastGeneratedCode: undefined,
     offlineBindings: {},
     offlineActiveCode: undefined,
     rateLimit: {

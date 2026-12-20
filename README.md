@@ -42,7 +42,7 @@
 Workflow `.github/workflows/deploy-pages.yml` публикует страницу `release-repo/index.html` прямо из этого репозитория (включите `Settings → Pages → Source: GitHub Actions`).
 
 ### Добровольная поддержка проекта
-- Boosty: https://boosty.to/weavenode_lab
+- Boosty (Pro — 20 ₽/мес): https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link
 
 ## Локальные проверки
 

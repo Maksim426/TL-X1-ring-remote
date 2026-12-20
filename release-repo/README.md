@@ -27,7 +27,8 @@
 - крестовина: `▲`, `◄`, `♡`, `►`, `▼`
 - нижний ряд: `⏻` (питание), камера
 
-## Поддержка проекта и Pro (50 ₽)
+## Подписка Pro (20 ₽/мес)
 
-- Boosty: **https://boosty.to/weavenode_lab**
+- Boosty: **https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link**
+- Как активировать: оформите подписку (20 ₽/мес) → привяжите Telegram в настройках Boosty → отправьте `/pro` боту WeaveNode Lab → вставьте код в приложении в разделе «Pro / Boosty».
 - Автор: **Максим Полиенко** (WeaveNode Lab)

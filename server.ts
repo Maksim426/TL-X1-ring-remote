@@ -212,7 +212,7 @@ async function startServer() {
       mode: 'server',
       allowDevCodes: ALLOW_DEV_CODES,
       configuredCodesCount: envCodes.size,
-      priceRub: 50,
+      priceRub: 20,
     });
   });
 

@@ -41,7 +41,6 @@ export default function App() {
         className="min-h-screen flex flex-col"
         style={{backgroundColor: 'var(--wn-bg)', color: 'var(--wn-text)'}}
       >
-        {/* Clean single-row website header */}
         <header
           className="sticky top-0 z-30 border-b backdrop-blur-sm"
           style={{
@@ -62,15 +61,15 @@ export default function App() {
               WeaveNode Lab
             </a>
 
-            <nav aria-label="Навигация" className="hidden sm:flex items-center gap-5 text-xs wn-muted">
+            <nav aria-label="Навигация" className="hidden md:flex items-center gap-5 text-xs wn-muted">
               <a href="#downloads" className="hover:underline underline-offset-4 whitespace-nowrap">
                 Скачать
               </a>
-              <a href="#features" className="hover:underline underline-offset-4 whitespace-nowrap">
-                О программе
+              <a href="#pro-guide" className="hover:underline underline-offset-4 whitespace-nowrap">
+                Как получить Pro
               </a>
               <a href="#plans" className="hover:underline underline-offset-4 whitespace-nowrap">
-                Standard и Pro
+                Тарифы
               </a>
               <a href="#install" className="hover:underline underline-offset-4 whitespace-nowrap">
                 Установка
@@ -93,9 +92,9 @@ export default function App() {
                 href={BOOSTY_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="wn-btn text-xs py-1.5 px-3"
+                className="wn-btn wn-btn-primary text-xs py-1.5 px-3"
               >
-                Boosty · {PRO_PRICE_RUB} ₽
+                Pro · {PRO_PRICE_RUB} ₽/мес
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>

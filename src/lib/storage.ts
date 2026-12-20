@@ -180,6 +180,17 @@ export function loadPersistedState(): {state: PersistedAppState; warning: string
           : createDefaultCalibrations(rings.ring1.mac, rings.ring2.mac),
         deviceId,
         validationMode: parsed.validationMode === 'offline' ? 'offline' : 'server',
+        entitlementEndpoint:
+          typeof parsed.entitlementEndpoint === 'string' &&
+          (parsed.entitlementEndpoint === '' ||
+            parsed.entitlementEndpoint.startsWith('/') ||
+            /^https?:\/\//i.test(parsed.entitlementEndpoint))
+            ? parsed.entitlementEndpoint.trim().slice(0, 200)
+            : '',
+        lastGeneratedCode:
+          typeof parsed.lastGeneratedCode === 'string' && parsed.lastGeneratedCode.length <= 40
+            ? parsed.lastGeneratedCode
+            : undefined,
         offlineBindings:
           parsed.offlineBindings && typeof parsed.offlineBindings === 'object'
             ? parsed.offlineBindings

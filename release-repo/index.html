@@ -106,14 +106,14 @@
       <a href="#top" class="brand"><span class="dot"></span>WeaveNode Lab</a>
       <nav class="links">
         <a href="#downloads">Скачать</a>
-        <a href="#about">О программе</a>
-        <a href="#plans">Standard и Pro</a>
+        <a href="#pro-guide">Как получить Pro</a>
+        <a href="#plans">Тарифы</a>
         <a href="#install">Установка</a>
         <a href="#faq">FAQ</a>
       </nav>
       <div class="row">
         <button id="themeBtn" class="btn" type="button" aria-label="Сменить тему">Тема</button>
-        <a class="btn" href="https://boosty.to/weavenode_lab" target="_blank" rel="noopener noreferrer">Boosty · 50 ₽</a>
+        <a class="btn btn-primary" href="https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link" target="_blank" rel="noopener noreferrer">Pro · 20 ₽/мес</a>
       </div>
     </div>
   </header>
@@ -214,13 +214,49 @@
       </div>
     </section>
 
+    <section id="pro-guide" class="panel">
+      <div class="between">
+        <div style="max-width:620px;">
+          <h2>Как получить Pro (20 ₽/мес)</h2>
+          <div class="muted" style="font-size:13px;">Этот сайт нужен только для скачивания программы. Подписка оформляется на Boosty, а персональный код выдаётся и проверяется автоматически через Telegram-бот.</div>
+        </div>
+        <a class="btn btn-primary" href="https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link" target="_blank" rel="noopener noreferrer">Оформить на Boosty (20 ₽/мес)</a>
+      </div>
+      <div class="grid2" style="margin-top:16px;">
+        <div class="sub">
+          <div class="mono muted" style="font-size:11px;">01</div>
+          <h3>Оформите подписку</h3>
+          <p class="muted" style="font-size:13px; margin:0;">Перейдите на Boosty и подключите тариф Pro за 20 ₽/мес.</p>
+        </div>
+        <div class="sub">
+          <div class="mono muted" style="font-size:11px;">02</div>
+          <h3>Привяжите Telegram</h3>
+          <p class="muted" style="font-size:13px; margin:0;">В настройках аккаунта Boosty подключите Telegram — вы попадёте в закрытый канал.</p>
+        </div>
+        <div class="sub">
+          <div class="mono muted" style="font-size:11px;">03</div>
+          <h3>Получите код у бота</h3>
+          <p class="muted" style="font-size:13px; margin:0;">Отправьте команду <code class="mono">/pro</code> в Telegram-боте WeaveNode Lab и скопируйте ваш код.</p>
+        </div>
+        <div class="sub">
+          <div class="mono muted" style="font-size:11px;">04</div>
+          <h3>Активируйте в приложении</h3>
+          <p class="muted" style="font-size:13px; margin:0;">Откройте раздел «Pro / Boosty», вставьте код из буфера и нажмите «Активировать».</p>
+        </div>
+      </div>
+      <div class="sub" style="margin-top:14px; border-color:#f59e0b; font-size:13px;">
+        <strong>Не забудьте вписать код из буфера обмена, чтобы получить премиум.</strong>
+        <div class="muted" style="margin-top:4px;">Один код привязывается к одному устройству (<code class="mono">device_id</code>). При отмене подписки доступ автоматически отзывается.</div>
+      </div>
+    </section>
+
     <section id="plans" class="panel">
       <div class="between">
         <div>
-          <h2>Standard и Pro</h2>
-          <div class="muted" style="font-size:13px;">Сейчас принимаются добровольные донаты на Boosty на развитие проекта.</div>
+          <h2>Standard и Pro (20 ₽/мес)</h2>
+          <div class="muted" style="font-size:13px;">Базовая версия бесплатна навсегда. Подписка Pro (20 ₽/мес) оформляется на Boosty.</div>
         </div>
-        <a class="btn btn-primary" href="https://boosty.to/weavenode_lab" target="_blank" rel="noopener noreferrer">Поддержать на Boosty</a>
+        <a class="btn btn-primary" href="https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link" target="_blank" rel="noopener noreferrer">Подписка 20 ₽/мес</a>
       </div>
       <div class="grid2" style="margin-top:16px;">
         <div class="sub">
@@ -232,7 +268,7 @@
           </ul>
         </div>
         <div class="sub" style="border-color:var(--accent);">
-          <div class="between"><h3>Pro</h3><span class="mono" style="font-size:13px;">50 ₽ · Boosty</span></div>
+          <div class="between"><h3>Pro</h3><span class="mono" style="font-size:13px;">20 ₽/мес · Boosty</span></div>
           <ul>
             <li>2 кольца как один виртуальный геймпад (по MAC)</li>
             <li>Мастер калибровки и защита от смены MAC</li>
@@ -256,13 +292,14 @@
       <details open><summary>Какие модели пультов поддерживаются?</summary><p>Только кнопочный 7-кнопочный Bluetooth-пульт TL-X1 (▲ ◄ ♡ ► ▼, ⏻ и камера).</p></details>
       <details><summary>Откуда скачиваются сборки?</summary><p>Прямо из раздела Releases основного репозитория TL-X1-ring-remote вместе с контрольными суммами SHA-256.</p></details>
       <details><summary>Сохраняются ли настройки при обновлении?</summary><p>Да, файл config.toml не перезаписывается и совместим между Windows, Linux и Android.</p></details>
+      <details><summary>Как получить и активировать Pro (20 ₽/мес)?</summary><p>Оформите подписку на Boosty (20 ₽/мес), привяжите Telegram в настройках Boosty, отправьте /pro боту WeaveNode Lab и вставьте полученный код в приложении.</p></details>
     </section>
 
     <footer class="between">
       <span>© 2026 Максим Полиенко · WeaveNode Lab</span>
       <div class="row">
         <a href="https://github.com/Maksim426/TL-X1-ring-remote" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
-        <a href="https://boosty.to/weavenode_lab" target="_blank" rel="noopener noreferrer">Boosty (50 ₽)</a>
+        <a href="https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link" target="_blank" rel="noopener noreferrer">Boosty (20 ₽/мес)</a>
       </div>
     </footer>
   </main>

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   Download,
@@ -12,6 +13,7 @@ import {
   Terminal,
   Zap,
 } from 'lucide-react';
+import {BOOSTY_CLIPBOARD_REMINDER} from '../lib/entitlement.ts';
 import {
   BOOSTY_URL,
   PRO_PRICE_RUB,
@@ -61,8 +63,12 @@ const FAQ_ITEMS: Array<{q: string; a: string}> = [
     a: 'Да. Общий файл конфигурации config.toml не перезаписывается при обновлении и переносится между Windows, Linux и Android.',
   },
   {
-    q: 'Поддержка на Boosty обязательна?',
-    a: 'Нет, всё базовое приложение бесплатно навсегда. Донаты на Boosty полностью добровольные — они помогают развивать проект и готовить будущие Pro-функции (например, два кольца как один виртуальный геймпад по MAC).',
+    q: 'Как получить и активировать Pro (20 ₽/мес)?',
+    a: 'Оформите подписку на Boosty (20 ₽/мес), привяжите Telegram в настройках Boosty, отправьте /pro боту WeaveNode Lab и вставьте полученный код в разделе «Pro / Boosty» внутри приложения. Код привязывается к одному устройству (device_id).',
+  },
+  {
+    q: 'Подписка на Boosty обязательна?',
+    a: 'Нет, базовое приложение Standard (1 пульт TL-X1, все 7 кнопок, готовые режимы и темы) бесплатно навсегда. Подписка 20 ₽/мес открывает Pro-возможности: 2 кольца как один виртуальный геймпад по MAC, калибровку и несколько профилей.',
   },
   {
     q: 'Как проверить подлинность скачанного файла?',
@@ -523,15 +529,84 @@ export function OfficialSiteView() {
         </div>
       </section>
 
+      {/* Step-by-step Pro guide */}
+      <section id="pro-guide" className="wn-panel p-6 sm:p-8 space-y-5 scroll-mt-20">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-2xl font-semibold" style={{fontFamily: 'var(--font-display)'}}>
+              Как получить Pro ({PRO_PRICE_RUB} ₽/мес)
+            </h2>
+            <p className="text-xs sm:text-sm wn-muted leading-relaxed">
+              Этот сайт нужен только для скачивания программы. Подписка оформляется на Boosty, а
+              персональный код доступа выдаётся и проверяется автоматически через Telegram-бот.
+            </p>
+          </div>
+          <a
+            href={BOOSTY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="wn-btn wn-btn-primary text-xs py-2.5 px-4"
+          >
+            Оформить на Boosty ({PRO_PRICE_RUB} ₽/мес)
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {[
+            {
+              step: '01',
+              title: 'Оформите подписку',
+              text: `Перейдите на Boosty и подключите тариф Pro за ${PRO_PRICE_RUB} ₽/мес.`,
+            },
+            {
+              step: '02',
+              title: 'Привяжите Telegram',
+              text: 'В настройках аккаунта Boosty подключите Telegram — вы попадёте в закрытый канал.',
+            },
+            {
+              step: '03',
+              title: 'Получите код у бота',
+              text: 'Отправьте команду /pro в Telegram-боте WeaveNode Lab и скопируйте ваш код.',
+            },
+            {
+              step: '04',
+              title: 'Активируйте в приложении',
+              text: 'Откройте раздел «Pro / Boosty» в программе, вставьте код из буфера и нажмите «Активировать».',
+            },
+          ].map((item) => (
+            <div key={item.step} className="wn-sub p-4 space-y-2">
+              <div className="text-[11px] font-semibold wn-tabular wn-muted">{item.step}</div>
+              <h3 className="text-sm font-semibold">{item.title}</h3>
+              <p className="text-xs wn-muted leading-relaxed">{item.text}</p>
+            </div>
+          ))}
+        </div>
+
+        <div
+          className="wn-sub p-3.5 flex items-start gap-2.5 text-xs"
+          style={{borderColor: 'var(--wn-warn)'}}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{color: 'var(--wn-warn)'}} />
+          <div className="space-y-0.5 leading-relaxed">
+            <div className="font-semibold">{BOOSTY_CLIPBOARD_REMINDER}</div>
+            <div className="wn-muted">
+              Один код привязывается к одному устройству (<code className="wn-tabular">device_id</code>).
+              При отмене подписки на Boosty и выходе из канала доступ автоматически отзывается.
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Standard vs Pro */}
       <section id="plans" className="wn-panel p-6 sm:p-8 space-y-5 scroll-mt-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-2xl font-semibold" style={{fontFamily: 'var(--font-display)'}}>
-              Standard и Pro
+              Standard и Pro ({PRO_PRICE_RUB} ₽/мес)
             </h2>
             <p className="text-xs wn-muted mt-1">
-              Сейчас доступны добровольные донаты на Boosty — развитие проекта и будущих Pro-функций.
+              Базовая версия бесплатна навсегда. Подписка Pro ({PRO_PRICE_RUB} ₽/мес) оформляется на Boosty.
             </p>
           </div>
           <a
@@ -540,7 +615,7 @@ export function OfficialSiteView() {
             rel="noopener noreferrer"
             className="wn-btn wn-btn-primary text-xs py-2 px-4"
           >
-            Поддержать на Boosty
+            Подписка на Boosty ({PRO_PRICE_RUB} ₽/мес)
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
@@ -569,7 +644,7 @@ export function OfficialSiteView() {
           <div className="wn-sub p-5 space-y-3" style={{borderColor: 'var(--wn-accent)'}}>
             <div className="flex items-baseline justify-between">
               <h3 className="text-base font-semibold">Pro</h3>
-              <span className="text-sm font-semibold wn-tabular">{PRO_PRICE_RUB} ₽ · Boosty</span>
+              <span className="text-sm font-semibold wn-tabular">{PRO_PRICE_RUB} ₽/мес · Boosty</span>
             </div>
             <ul className="space-y-2 text-xs">
               {[
@@ -670,7 +745,7 @@ export function OfficialSiteView() {
             rel="noopener noreferrer"
             className="hover:underline underline-offset-4"
           >
-            Boosty ({PRO_PRICE_RUB} ₽)
+            Boosty ({PRO_PRICE_RUB} ₽/мес)
           </a>
         </div>
       </footer>

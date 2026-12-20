@@ -1,4 +1,4 @@
-import React, {useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
   Battery,
@@ -32,6 +32,7 @@ import {
   isValidMac,
   normalizeMac,
 } from '../lib/defaults.ts';
+import {BOOSTY_CLIPBOARD_REMINDER} from '../lib/entitlement.ts';
 
 interface OverviewViewProps {
   isPro: boolean;
@@ -62,6 +63,7 @@ interface OverviewViewProps {
   onExportToml: () => void;
   onImportJsonText: (raw: string) => void;
   onNavigateTab: (tab: TabId) => void;
+  onCopyCodeAndOpenBoosty: () => Promise<void>;
   onClearLog: () => void;
 }
 
@@ -94,6 +96,7 @@ export function OverviewView({
   onExportToml,
   onImportJsonText,
   onNavigateTab,
+  onCopyCodeAndOpenBoosty,
   onClearLog,
 }: OverviewViewProps) {
   const [selectedSlot, setSelectedSlot] = useState<keyof AppProfile['slotActions']>('up');
@@ -103,18 +106,56 @@ export function OverviewView({
   const [macDraft, setMacDraft] = useState('');
   const [macError, setMacError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastPadAtRef = useRef<Record<string, number>>({});
 
   const selectedSlotMeta = TLX1_SLOTS.find((s) => s.id === selectedSlot) ?? TLX1_SLOTS[0];
   const selectedBinding = activeProfile.slotActions[selectedSlot];
 
-  const handleTestPadButton = (slot: typeof selectedSlot, rawSignal: RawSignalId, label: string) => {
-    setSelectedSlot(slot);
-    setPulseSlot(slot);
-    onTriggerSignalPulse('ring1', rawSignal, `${label} → ${actionLabel(activeProfile.slotActions[slot].tap)}`);
-    window.setTimeout(() => {
-      setPulseSlot((prev) => (prev === slot ? null : prev));
-    }, 240);
-  };
+  const handleTestPadButton = useCallback(
+    (slot: keyof AppProfile['slotActions'], rawSignal: RawSignalId, label: string) => {
+      const now = Date.now();
+      const prev = lastPadAtRef.current[slot] ?? 0;
+      if (now - prev < Math.max(0, activeProfile.debounceMs)) return;
+      lastPadAtRef.current[slot] = now;
+      setSelectedSlot(slot);
+      setPulseSlot(slot);
+      onTriggerSignalPulse(
+        'ring1',
+        rawSignal,
+        `${label} → ${actionLabel(activeProfile.slotActions[slot].tap)}`,
+      );
+      window.setTimeout(() => {
+        setPulseSlot((curr) => (curr === slot ? null : curr));
+      }, 240);
+    },
+    [activeProfile.debounceMs, activeProfile.slotActions, onTriggerSignalPulse],
+  );
+
+  // Real minimal quick-mapping router: keyboard shortcuts drive Ring #1 TL-X1 slots on Overview.
+  useEffect(() => {
+    const keyMap: Record<string, keyof AppProfile['slotActions']> = {
+      ArrowUp: 'up',
+      ArrowDown: 'down',
+      ArrowLeft: 'left',
+      ArrowRight: 'right',
+      Enter: 'center',
+      KeyP: 'power',
+      KeyC: 'camera',
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      const slot = keyMap[e.code];
+      if (!slot) return;
+      const meta = TLX1_SLOTS.find((s) => s.id === slot);
+      if (!meta) return;
+      e.preventDefault();
+      handleTestPadButton(slot, meta.rawSignal, meta.label);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleTestPadButton]);
 
   const handleMacSave = (slot: RingSlotId) => {
     const clean = normalizeMac(macDraft);
@@ -233,13 +274,29 @@ export function OverviewView({
         </section>
 
         {!isPro ? (
-          <div className="wn-panel flex flex-wrap items-center justify-between gap-3 py-3">
-            <div className="text-xs wn-muted">
-              Нужно 2 кольца, геймпад по MAC и несколько профилей? Поддержите проект на Boosty.
+          <div className="wn-panel space-y-2.5 py-3.5">
+            <div className="flex items-start gap-2 text-xs font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{color: 'var(--wn-warn)'}} />
+              <span>{BOOSTY_CLIPBOARD_REMINDER}</span>
             </div>
-            <button type="button" className="wn-btn text-xs" onClick={() => onNavigateTab('pro')}>
-              Открыть Pro за {PRO_PRICE_RUB} ₽
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs wn-muted">
+                2 кольца, геймпад по MAC и мультипрофили доступны в Pro.
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="wn-btn wn-btn-primary text-xs"
+                  onClick={() => void onCopyCodeAndOpenBoosty()}
+                >
+                  Открыть Pro за {PRO_PRICE_RUB} ₽
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" className="wn-btn text-xs" onClick={() => onNavigateTab('pro')}>
+                  Ввести код
+                </button>
+              </div>
+            </div>
           </div>
         ) : null}
       </div>
@@ -885,37 +942,59 @@ export function OverviewView({
 
       case 'support':
         return (
-          <section key="support" className="wn-panel flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1 max-w-xl">
-              <h2 className="text-sm font-semibold" style={{fontFamily: 'var(--font-display)'}}>
-                {isPro
-                  ? 'Спасибо за поддержку WeaveNode Lab (Pro активен)'
-                  : `Поддержка проекта WeaveNode Lab · Pro за ${PRO_PRICE_RUB} ₽`}
-              </h2>
-              <p className="text-xs wn-muted leading-relaxed">
-                {isPro
-                  ? 'Вам доступны два кольца с маршрутизацией по MAC, мастер калибровки, несколько профилей и полная кастомизация интерфейса.'
-                  : 'Standard бесплатен навсегда (1 кольцо, пресеты тем, Lite UI). Поддержка на Boosty открывает 2 кольца как один виртуальный геймпад, профили и тонкую настройку.'}
-              </p>
+          <section key="support" className="wn-panel space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 max-w-xl">
+                <h2 className="text-sm font-semibold" style={{fontFamily: 'var(--font-display)'}}>
+                  {isPro
+                    ? 'Спасибо за поддержку WeaveNode Lab (Pro активен)'
+                    : `Поддержка проекта WeaveNode Lab · Pro за ${PRO_PRICE_RUB} ₽`}
+                </h2>
+                <p className="text-xs wn-muted leading-relaxed">
+                  {isPro
+                    ? 'Вам доступны два кольца с маршрутизацией по MAC, мастер калибровки, несколько профилей и полная кастомизация интерфейса.'
+                    : 'Standard бесплатен навсегда (1 кольцо, быстрый маппинг, пресеты тем, Lite UI). Поддержка на Boosty открывает 2 кольца как один виртуальный геймпад, профили и тонкую настройку.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {!isPro ? (
+                  <button
+                    type="button"
+                    className="wn-btn wn-btn-primary text-xs"
+                    onClick={() => void onCopyCodeAndOpenBoosty()}
+                  >
+                    Открыть Pro за {PRO_PRICE_RUB} ₽
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <a
+                    href={BOOSTY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="wn-btn text-xs"
+                  >
+                    Boosty
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="wn-btn text-xs"
+                  onClick={() => onNavigateTab('pro')}
+                >
+                  {isPro ? 'Управление доступом' : 'Активировать код'}
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={BOOSTY_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="wn-btn text-xs"
+            {!isPro ? (
+              <div
+                className="wn-sub p-3 flex items-center gap-2 text-xs font-medium"
+                style={{borderColor: 'var(--wn-warn)'}}
               >
-                Boosty
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-              <button
-                type="button"
-                className={`wn-btn text-xs ${isPro ? '' : 'wn-btn-primary'}`}
-                onClick={() => onNavigateTab('pro')}
-              >
-                {isPro ? 'Управление доступом' : `Открыть Pro за ${PRO_PRICE_RUB} ₽`}
-              </button>
-            </div>
+                <AlertTriangle className="w-4 h-4 shrink-0" style={{color: 'var(--wn-warn)'}} />
+                <span>{BOOSTY_CLIPBOARD_REMINDER}</span>
+              </div>
+            ) : null}
           </section>
         );
 

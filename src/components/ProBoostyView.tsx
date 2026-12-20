@@ -2,6 +2,9 @@ import React, {useEffect, useState} from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ClipboardCheck,
+  ClipboardPaste,
+  Copy,
   ExternalLink,
   KeyRound,
   RefreshCw,
@@ -11,22 +14,33 @@ import {
 } from 'lucide-react';
 import type {EntitlementSnapshot, ValidationMode} from '../types/app.ts';
 import {BOOSTY_URL, PRO_PRICE_RUB} from '../lib/defaults.ts';
-import {OFFLINE_WARNING_TEXT, formatOfflineSampleCode} from '../lib/entitlement.ts';
+import {
+  BOOSTY_CLIPBOARD_REMINDER,
+  OFFLINE_WARNING_TEXT,
+  formatOfflineSampleCode,
+  readTextFromClipboard,
+} from '../lib/entitlement.ts';
 
 interface ProBoostyViewProps {
   snapshot: EntitlementSnapshot;
   mode: ValidationMode;
   deviceId: string;
+  entitlementEndpoint: string;
+  lastGeneratedCode?: string;
   serverHealthy: boolean;
   allowDevCodes: boolean;
   lockoutUntil: number;
   busy: boolean;
   onChangeMode: (mode: ValidationMode) => void;
+  onChangeEndpoint: (endpoint: string) => void;
+  onCopyCodeAndOpenBoosty: () => Promise<void>;
+  onCopyText: (text: string, label?: string) => Promise<void>;
   onActivateCode: (code: string) => void;
   onDeactivate: () => void;
   onRefreshStatus: () => void;
   onSwitchSimulatedDevice: () => void;
   onIssueDevCode: () => Promise<string | null>;
+  onNotify: (kind: 'info' | 'success' | 'warning' | 'error', title: string, detail?: string) => void;
 }
 
 const STATE_LABEL: Record<
@@ -45,20 +59,33 @@ export function ProBoostyView({
   snapshot,
   mode,
   deviceId,
+  entitlementEndpoint,
+  lastGeneratedCode,
   serverHealthy,
   allowDevCodes,
   lockoutUntil,
   busy,
   onChangeMode,
+  onChangeEndpoint,
+  onCopyCodeAndOpenBoosty,
+  onCopyText,
   onActivateCode,
   onDeactivate,
   onRefreshStatus,
   onSwitchSimulatedDevice,
   onIssueDevCode,
+  onNotify,
 }: ProBoostyViewProps) {
   const [codeInput, setCodeInput] = useState('');
   const [nowTick, setNowTick] = useState(Date.now());
   const [issuing, setIssuing] = useState(false);
+  const [copiedBanner, setCopiedBanner] = useState(false);
+  const [openingBoosty, setOpeningBoosty] = useState(false);
+  const [endpointDraft, setEndpointDraft] = useState(entitlementEndpoint);
+
+  useEffect(() => {
+    setEndpointDraft(entitlementEndpoint);
+  }, [entitlementEndpoint]);
 
   const remainingMs = Math.max(0, lockoutUntil - nowTick);
   const remainingSec = Math.ceil(remainingMs / 1000);
@@ -92,6 +119,51 @@ export function ProBoostyView({
     }
   };
 
+  const handleOpenProFlow = async () => {
+    if (openingBoosty) return;
+    setOpeningBoosty(true);
+    try {
+      await onCopyCodeAndOpenBoosty();
+      setCopiedBanner(true);
+      window.setTimeout(() => setCopiedBanner(false), 5000);
+    } finally {
+      setOpeningBoosty(false);
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    const res = await readTextFromClipboard();
+    if (!res.ok) {
+      onNotify('warning', 'Не удалось прочитать буфер обмена', res.error);
+      return;
+    }
+    const trimmed = res.text.trim();
+    if (!trimmed) {
+      onNotify('info', 'Буфер обмена пуст', 'Сначала скопируйте код доступа.');
+      return;
+    }
+    setCodeInput(trimmed);
+    onNotify('success', 'Код вставлен из буфера обмена');
+  };
+
+  const handleSaveEndpoint = () => {
+    const cleaned = endpointDraft.trim();
+    if (cleaned && !cleaned.startsWith('/') && !/^https?:\/\//i.test(cleaned)) {
+      onNotify(
+        'error',
+        'Неверный адрес endpoint',
+        'Укажите относительный путь (/api/...) или полный URL http(s)://...',
+      );
+      return;
+    }
+    onChangeEndpoint(cleaned);
+    onNotify(
+      'success',
+      cleaned ? 'Endpoint проверки сохранён' : 'Используется встроенный endpoint',
+      cleaned || '/api/entitlement/*',
+    );
+  };
+
   return (
     <div className="space-y-[var(--wn-gap)]">
       {/* Main Activation Panel */}
@@ -99,22 +171,98 @@ export function ProBoostyView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-xl font-semibold" style={{fontFamily: 'var(--font-display)'}}>
-              Pro / Boosty ({PRO_PRICE_RUB} ₽)
+              Pro / Boosty ({PRO_PRICE_RUB} ₽/мес)
             </h2>
             <p className="text-sm wn-muted leading-relaxed">
-              После поддержки проекта WeaveNode Lab на {PRO_PRICE_RUB} ₽ откройте закрытый пост на
-              Boosty, скопируйте код доступа и введите его ниже.
+              Нажмите «Открыть Pro за {PRO_PRICE_RUB} ₽/мес» — код, привязанный к вашему устройству,
+              автоматически скопируется в буфер обмена перед переходом на оформление подписки Boosty.
             </p>
           </div>
-          <a
-            href={BOOSTY_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="wn-btn wn-btn-primary"
-          >
-            Перейти на Boosty ({PRO_PRICE_RUB} ₽)
-            <ExternalLink className="w-4 h-4" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="wn-btn wn-btn-primary"
+              onClick={() => void handleOpenProFlow()}
+              disabled={openingBoosty}
+            >
+              {openingBoosty ? 'Подготовка кода…' : `Открыть Pro за ${PRO_PRICE_RUB} ₽/мес`}
+              <ExternalLink className="w-4 h-4" />
+            </button>
+            <a
+              href={BOOSTY_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="wn-btn text-xs"
+            >
+              Подписка Boosty
+            </a>
+          </div>
+        </div>
+
+        {/* Prominent Clipboard Reminder Banner */}
+        <div
+          className="wn-sub p-4 flex flex-wrap items-start gap-3 border-2"
+          style={{borderColor: copiedBanner ? 'var(--wn-ok)' : 'var(--wn-warn)'}}
+          role="note"
+        >
+          {copiedBanner ? (
+            <ClipboardCheck className="w-5 h-5 mt-0.5 shrink-0" style={{color: 'var(--wn-ok)'}} />
+          ) : (
+            <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0" style={{color: 'var(--wn-warn)'}} />
+          )}
+          <div className="flex-1 min-w-[220px] space-y-1">
+            <div className="text-sm font-semibold leading-snug">
+              {BOOSTY_CLIPBOARD_REMINDER}
+            </div>
+            <div className="text-xs wn-muted leading-relaxed">
+              {copiedBanner
+                ? 'Код скопирован в буфер обмена — вставьте его при оплате или в поле активации ниже.'
+                : `При нажатии «Открыть Pro за ${PRO_PRICE_RUB} ₽/мес» генерируется персональный код формата WN-XXXX, привязанный к вашему device_id.`}
+            </div>
+            {lastGeneratedCode ? (
+              <div className="pt-1.5 flex flex-wrap items-center gap-2">
+                <code className="text-xs wn-tabular font-semibold px-2 py-1 rounded border" style={{borderColor: 'var(--wn-border-strong)'}}>
+                  {lastGeneratedCode}
+                </code>
+                <button
+                  type="button"
+                  className="wn-btn text-xs py-1 px-2.5"
+                  onClick={() => void onCopyText(lastGeneratedCode, 'Код скопирован')}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Скопировать код
+                </button>
+                <button
+                  type="button"
+                  className="wn-btn text-xs py-1 px-2.5"
+                  onClick={() => setCodeInput(lastGeneratedCode)}
+                >
+                  Подставить в поле ввода
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Step-by-step Pro Activation Guide */}
+        <div className="wn-sub p-4 space-y-2.5">
+          <div className="text-xs font-semibold uppercase tracking-wider wn-muted">
+            Инструкция по получению и активации Pro ({PRO_PRICE_RUB} ₽/мес)
+          </div>
+          <ol className="space-y-1.5 text-xs leading-relaxed list-decimal list-inside">
+            <li>
+              Нажмите <strong>«Открыть Pro за {PRO_PRICE_RUB} ₽/мес»</strong> — персональный код скопируется в буфер обмена и откроется подписка Boosty.
+            </li>
+            <li>
+              Оформите ежемесячную подписку ({PRO_PRICE_RUB} ₽/мес) и привяжите ваш Telegram в настройках Boosty.
+            </li>
+            <li>
+              Отправьте команду <code className="wn-tabular font-semibold">/pro</code> в Telegram-боте WeaveNode Lab, чтобы получить или подтвердить код доступа на 1 устройство.
+            </li>
+            <li>
+              Вернитесь сюда, нажмите <strong>«Вставить из буфера»</strong> и затем <strong>«Активировать Pro»</strong>.
+            </li>
+          </ol>
         </div>
 
         {/* Status banner */}
@@ -220,11 +368,50 @@ export function ProBoostyView({
           </div>
         ) : null}
 
+        {/* Configurable server endpoint */}
+        {mode === 'server' ? (
+          <div className="wn-sub p-3.5 space-y-2">
+            <label className="text-xs font-semibold block" htmlFor="entitlement-endpoint-input">
+              Серверный endpoint проверки (необязательно)
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id="entitlement-endpoint-input"
+                type="url"
+                value={endpointDraft}
+                onChange={(e) => setEndpointDraft(e.target.value)}
+                placeholder="Пусто = встроенный /api/entitlement/*"
+                className="wn-input wn-tabular flex-1 min-w-[220px] text-xs py-1.5"
+                spellCheck={false}
+              />
+              <button type="button" className="wn-btn text-xs py-1.5" onClick={handleSaveEndpoint}>
+                Применить
+              </button>
+              {entitlementEndpoint ? (
+                <button
+                  type="button"
+                  className="wn-btn text-xs py-1.5"
+                  onClick={() => {
+                    setEndpointDraft('');
+                    onChangeEndpoint('');
+                  }}
+                >
+                  Сброс
+                </button>
+              ) : null}
+            </div>
+            <div className="text-[11px] wn-muted">
+              Честная пометка: в серверном режиме код проверяет ваш backend с защитой от перебора и
+              привязкой к 1 device_id. Если сервер недоступен, используйте локальный офлайн-фолбэк.
+            </div>
+          </div>
+        ) : null}
+
         {/* Code input form */}
         <form onSubmit={handleSubmit} className="space-y-3">
           <label className="text-xs font-semibold flex items-center gap-1.5" htmlFor="pro-code-input">
             <KeyRound className="w-3.5 h-3.5" />
-            Код доступа из закрытого поста Boosty ({PRO_PRICE_RUB} ₽)
+            Код доступа из буфера обмена / Boosty ({PRO_PRICE_RUB} ₽/мес)
           </label>
           <div className="flex flex-wrap gap-2">
             <input
@@ -233,13 +420,22 @@ export function ProBoostyView({
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value)}
               placeholder={
-                mode === 'server' ? 'WNL1-XXXX-XXXX-XXXXXXXX' : 'WNL0-XXXX-XXXX-CCCC'
+                mode === 'server' ? 'WNL1-XXXX-XXXX-XXXXXXXX' : 'WN-XXXX-XXXX-CCCC'
               }
               disabled={busy || remainingSec > 0}
-              className="wn-input wn-tabular flex-1 min-w-[240px]"
+              className="wn-input wn-tabular flex-1 min-w-[220px]"
               autoComplete="off"
               spellCheck={false}
             />
+            <button
+              type="button"
+              className="wn-btn text-xs"
+              onClick={() => void handlePasteFromClipboard()}
+              disabled={busy || remainingSec > 0}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Вставить из буфера
+            </button>
             <button
               type="submit"
               className="wn-btn wn-btn-primary"
@@ -260,7 +456,7 @@ export function ProBoostyView({
                 title="Только для локальной проверки в тестовом окружении"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {mode === 'offline' ? 'Сформировать тестовый WNL0' : 'Выпустить тест-код (dev)'}
+                {mode === 'offline' ? 'Тестовый WNL0' : 'Тест-код (dev)'}
               </button>
             ) : null}
           </div>
@@ -286,7 +482,7 @@ export function ProBoostyView({
       {/* Standard vs Pro Comparison */}
       <section className="wn-panel space-y-3">
         <h3 className="text-base font-semibold" style={{fontFamily: 'var(--font-display)'}}>
-          Что входит в Standard и Pro ({PRO_PRICE_RUB} ₽)
+          Что входит в Standard и Pro ({PRO_PRICE_RUB} ₽/мес)
         </h3>
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse min-w-[560px]">
@@ -294,7 +490,7 @@ export function ProBoostyView({
               <tr className="border-b wn-divider text-left">
                 <th className="py-2.5 pr-4 font-semibold">Функция</th>
                 <th className="py-2.5 px-4 font-semibold">Standard (0 ₽)</th>
-                <th className="py-2.5 pl-4 font-semibold">Pro ({PRO_PRICE_RUB} ₽ · Boosty)</th>
+                <th className="py-2.5 pl-4 font-semibold">Pro ({PRO_PRICE_RUB} ₽/мес · Boosty)</th>
               </tr>
             </thead>
             <tbody className="divide-y wn-divider">

@@ -31,7 +31,7 @@ const PRO_ADMIN_TG_IDS = new Set(
 const BOOSTY_CHANNEL_ID = (process.env.BOOSTY_CHANNEL_ID || '').trim();
 const WEAVENODE_API_URL = (process.env.WEAVENODE_API_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
 const WEAVENODE_ADMIN_TOKEN = (process.env.WEAVENODE_ADMIN_TOKEN || '').trim();
-const BOOSTY_URL = (process.env.BOOSTY_URL || 'https://boosty.to/weavenode_lab').trim();
+const BOOSTY_URL = (process.env.BOOSTY_URL || 'https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link').trim();
 const PRO_CODE_TTL_DAYS = Number(process.env.PRO_CODE_TTL_DAYS || 30);
 const REVOKE_ON_LEAVE = (process.env.REVOKE_ON_LEAVE || 'true').toLowerCase() !== 'false';
 
@@ -82,6 +82,63 @@ function generateProCode() {
   }
   const body = `WNL0-${pickChars(4)}-${pickChars(4)}`;
   return {code: `${body}-${computeOfflineChecksum(body)}`, kind: 'offline'};
+}
+
+function verifyCodeFormat(raw) {
+  const code = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\s+/g, '');
+  const parts = code.split('-');
+  if (parts.length !== 4) return {valid: false, kind: 'unknown', reason: 'Неверный формат кода (нужны 4 блока через дефис).'};
+  const [prefix, p1, p2, check] = parts;
+  if (!/^[A-Z0-9]{4}$/.test(p1) || !/^[A-Z0-9]{4}$/.test(p2)) {
+    return {valid: false, kind: 'unknown', reason: 'Неверные символы в коде.'};
+  }
+  const body = `${prefix}-${p1}-${p2}`;
+  if (prefix === 'WNL1') {
+    if (!PRO_SIGNING_SECRET) {
+      return {valid: false, kind: 'server', reason: 'WEAVENODE_PRO_SIGNING_SECRET не задан — проверка HMAC недоступна.'};
+    }
+    if (!/^[0-9A-F]{8}$/.test(check)) {
+      return {valid: false, kind: 'server', reason: 'Неверная длина подписи WNL1.'};
+    }
+    const expected = crypto
+      .createHmac('sha256', PRO_SIGNING_SECRET)
+      .update(body)
+      .digest('hex')
+      .slice(0, 8)
+      .toUpperCase();
+    const ok = crypto.timingSafeEqual(Buffer.from(check), Buffer.from(expected));
+    return ok
+      ? {valid: true, kind: 'server', reason: 'Подпись HMAC-SHA256 корректна (WNL1).'}
+      : {valid: false, kind: 'server', reason: 'Подпись HMAC-SHA256 не совпадает.'};
+  }
+  if (prefix === 'WNL0' || prefix === 'WN') {
+    if (!/^[0-9A-F]{4}$/.test(check)) {
+      return {valid: false, kind: 'offline', reason: 'Неверная длина контрольной суммы.'};
+    }
+    const ok = check === computeOfflineChecksum(body);
+    return ok
+      ? {valid: true, kind: 'offline', reason: `Контрольная сумма CRC-16 корректна (${prefix}).`}
+      : {valid: false, kind: 'offline', reason: 'Контрольная сумма CRC-16 не совпадает.'};
+  }
+  return {valid: false, kind: 'unknown', reason: 'Неизвестный префикс кода.'};
+}
+
+async function handleCheckCommand(chatId, rawCode) {
+  if (!rawCode.trim()) {
+    await sendMessage(chatId, 'Использование: /check WNL1-XXXX-XXXX-XXXXXXXX (или WNL0-... / WN-...)');
+    return;
+  }
+  const res = verifyCodeFormat(rawCode);
+  await sendMessage(
+    chatId,
+    `${res.valid ? 'Код действителен' : 'Код не прошёл проверку'}\n` +
+      `Тип: ${res.kind === 'server' ? 'серверный (WNL1)' : res.kind === 'offline' ? 'офлайн/CRC-16' : 'неизвестный'}\n` +
+      `${res.reason}`,
+  );
 }
 
 async function tgCall(method, payload) {
@@ -173,8 +230,9 @@ async function handleProCommand(chatId, userId) {
     await sendMessage(
       chatId,
       `Автоматическая проверка подписки пока не включена.\n\n` +
-        `1. Оформите поддержку (50 ₽) на ${BOOSTY_URL}\n` +
-        `2. После оплаты напишите разработчику — он выдаст ваш персональный Pro-код.`,
+        `1. Оформите подписку (20 ₽/мес) на ${BOOSTY_URL}\n` +
+        `2. После оплаты напишите разработчику — он выдаст ваш персональный Pro-код.\n` +
+        `3. Вставьте код в приложении в разделе «Pro / Boosty» (не забудьте вписать код из буфера обмена).`,
     );
     return;
   }
@@ -184,7 +242,7 @@ async function handleProCommand(chatId, userId) {
     await sendMessage(
       chatId,
       `Подписка не найдена.\n\n` +
-        `1. Оформите поддержку (50 ₽) на ${BOOSTY_URL}\n` +
+        `1. Оформите подписку (20 ₽/мес) на ${BOOSTY_URL}\n` +
         `2. Привяжите ваш Telegram в настройках Boosty — официальный бот сам добавит вас в закрытый канал.\n` +
         `3. После этого снова отправьте команду /pro.`,
     );
@@ -257,20 +315,27 @@ async function handleMessage(msg) {
     const isAdmin = PRO_ADMIN_TG_IDS.has(String(userId));
     await sendMessage(
       chatId,
-      `WeaveNode Lab · Бот Pro-кодов TL-X1\n` +
-        `Режим: ${AUTO_BOOSTY_MODE ? 'автовыдача через канал Boosty' : 'минимальный генератор кодов'}\n\n` +
+      `WeaveNode Lab · Бот Pro-кодов TL-X1 (20 ₽/мес)\n` +
+        `Режим: ${AUTO_BOOSTY_MODE ? 'автовыдача через канал Boosty' : 'минимальный генератор и проверка кодов'}\n\n` +
         `Команды:\n` +
         `/pro — получить Pro-код (или инструкцию Boosty)\n` +
-        `/status — статус\n` +
+        `/check КОД — проверить формат и подпись кода\n` +
+        `/status — статус подписки и кода\n` +
         `/myid — ваш Telegram ID (${userId})` +
         (isAdmin || PRO_ADMIN_TG_IDS.size === 0 ? `\n/gen [1..20] — сгенерировать коды (только владелец)` : '') +
-        `\n\nBoosty: ${BOOSTY_URL}`,
+        `\n\nПодписка Boosty (20 ₽/мес): ${BOOSTY_URL}`,
     );
     return;
   }
 
   if (text.startsWith('/myid')) {
     await sendMessage(chatId, `Ваш Telegram ID: ${userId}`);
+    return;
+  }
+
+  if (text.startsWith('/check')) {
+    const arg = text.split(/\s+/).slice(1).join(' ');
+    await handleCheckCommand(chatId, arg);
     return;
   }
 
@@ -290,7 +355,7 @@ async function handleMessage(msg) {
     return;
   }
 
-  await sendMessage(chatId, 'Доступные команды: /start, /pro, /myid' + (PRO_ADMIN_TG_IDS.has(String(userId)) ? ', /gen [число]' : ''));
+  await sendMessage(chatId, 'Доступные команды: /start, /pro, /check КОД, /status, /myid' + (PRO_ADMIN_TG_IDS.has(String(userId)) ? ', /gen [число]' : ''));
 }
 
 async function handleChatMemberUpdate(update) {

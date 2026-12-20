@@ -24,7 +24,8 @@ node bot/boosty-tg-bot.mjs
 Команды в этом режиме:
 - `/start`, `/myid` — подсказка и ваш числовой Telegram ID
 - `/gen` или `/gen 5` — выдать 1–20 новых Pro-кодов (только для ID из `PRO_ADMIN_TG_IDS`)
-- `/pro` — отправить пользователю ссылку на Boosty (`https://boosty.to/weavenode_lab`)
+- `/check <КОД>` — проверить формат и подпись кода (`WNL1-…` по HMAC или `WNL0-…` / `WN-…` по CRC-16)
+- `/pro` — отправить пользователю ссылку на подписку Boosty (`https://boosty.to/weavenode_lab/purchase/4221296?ssource=DIRECT&share=subscription_link`, 20 ₽/мес)
 
 *(Если `PRO_ADMIN_TG_IDS` пустой, команда `/gen` заблокирована для всех и безопасно подскажет ваш ID.)*
 

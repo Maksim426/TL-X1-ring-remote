@@ -180,6 +180,8 @@ export interface PersistedAppState {
   calibrations: CalibrationEntry[];
   deviceId: string;
   validationMode: ValidationMode;
+  entitlementEndpoint?: string;
+  lastGeneratedCode?: string;
   offlineBindings: Record<string, {deviceId: string; maskedCode: string; activatedAt: number}>;
   offlineActiveCode?: string;
   rateLimit: {
