@@ -18,7 +18,14 @@ export const BOOSTY_URL = 'https://boosty.to/weavenode_lab';
 export const PRO_PRICE_RUB = 50;
 export const SCHEMA_VERSION = 2;
 
+export const RELEASE_REPO_SLUG = 'Maksim426/TL-X1-ring-remote-release';
+export const RELEASE_REPO_URL = `https://github.com/${RELEASE_REPO_SLUG}`;
+export const RELEASES_PAGE_URL = `${RELEASE_REPO_URL}/releases`;
+export const RELEASES_LATEST_URL = `${RELEASE_REPO_URL}/releases/latest`;
+export const RELEASES_API_URL = `https://api.github.com/repos/${RELEASE_REPO_SLUG}/releases/latest`;
+
 export const DEFAULT_TAB_ORDER: TabId[] = [
+  'site',
   'overview',
   'calibration',
   'gamepad',
@@ -35,6 +42,7 @@ export const DEFAULT_CARD_ORDER: OverviewCardId[] = [
 ];
 
 export const TAB_LABELS: Record<TabId, string> = {
+  site: 'Сайт',
   overview: 'Обзор',
   calibration: 'Калибровка',
   gamepad: 'Геймпад',

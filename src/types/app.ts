@@ -7,7 +7,7 @@ export type ThemePresetId =
 
 export type DensityMode = 'compact' | 'cozy' | 'spacious';
 
-export type TabId = 'overview' | 'calibration' | 'gamepad' | 'appearance' | 'pro';
+export type TabId = 'site' | 'overview' | 'calibration' | 'gamepad' | 'appearance' | 'pro';
 
 export type OverviewCardId = 'devices' | 'profile' | 'pad' | 'events' | 'support';
 

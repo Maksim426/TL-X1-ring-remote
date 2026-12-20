@@ -26,18 +26,28 @@
 
 Поддерживаются множественные режимы (Медиа, Стрелки, Окна, Команды, Игра и пользовательские), переключение режимов долгим удержанием назначенной кнопки, обучение коду кнопки с пульта и простая строка для собственной терминальной команды (`exec:...`).
 
-## Скачивание готовых файлов (GitHub Actions / Releases)
+## Публикация и скачивание готовых файлов (2 репозитория)
 
-1. Откройте вкладку **Releases** (при каждом `push` в `main`/`master` автоматически выпускается свежий релиз `v1.0.<номер>`).
-2. Скачайте нужный файл:
-   - **Linux**: `tl-x1-ring-remote-<версия>-linux-installer.sh` (универсальный установщик) или `tl-x1-ring-remote_<версия>_all.deb` (Debian/Ubuntu)
-   - **Windows**: `TL-X1-RingRemote-Setup-Windows.exe` (установщик) или `TL-X1-RingRemote-Windows.exe` (портативный)
-   - **Android**: `TL-X1-RingRemote-Android.apk`
-3. При необходимости вы можете задать конкретную версию вручную через тег:
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
+Для защиты исходного кода используется схема из двух репозиториев:
+1. **Этот репозиторий (Private)** — хранит исходный код, тесты и GitHub Actions сборку.
+2. **Публичный репозиторий релизов ([`Maksim426/TL-X1-ring-remote-release`](https://github.com/Maksim426/TL-X1-ring-remote-release))** — содержит только готовые файлы для скачивания (`.exe`, `.deb`, `.sh`, `.tar.gz`, `.apk`) и контрольные суммы SHA-256.
+
+### Как включить автопубликацию релизов
+1. Создайте публичный репозиторий `https://github.com/Maksim426/TL-X1-ring-remote-release` и загрузите в него файлы из папки [`release-repo/`](release-repo/).
+2. Переведите основной репозиторий с исходным кодом в **Private** (`Settings → General → Danger Zone → Change repository visibility`).
+3. Выпустите Fine-grained Personal Access Token в GitHub (`Settings → Developer settings → Personal access tokens → Fine-grained tokens`) с доступом **только к `TL-X1-ring-remote-release`** и правом **`Contents: Read and write`**.
+4. Добавьте этот токен в **приватный** репозиторий: `Settings → Secrets and variables → Actions → New repository secret` с именем **`RELEASE_REPO_TOKEN`**.
+5. При каждом `push` в `main`/`master` или запуске workflow вручную готовые сборки автоматически появятся в разделе [Releases](https://github.com/Maksim426/TL-X1-ring-remote-release/releases).
+
+### Что скачивать пользователям
+- **Linux**: `tl-x1-ring-remote-<версия>-linux-installer.sh` (универсальный установщик), `tl-x1-ring-remote_<версия>_all.deb` (Debian/Ubuntu) или `*.tar.gz`
+- **Windows**: `TL-X1-RingRemote-Setup-Windows.exe` (установщик) или `TL-X1-RingRemote-Windows.exe` (портативный)
+- **Android**: `TL-X1-RingRemote-Android.apk`
+- Задать конкретную версию вручную можно через тег:
+  ```bash
+  git tag v1.0.0
+  git push origin v1.0.0
+  ```
 
 ## Локальные проверки
 

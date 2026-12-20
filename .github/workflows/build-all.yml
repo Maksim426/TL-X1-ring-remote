@@ -182,9 +182,22 @@ jobs:
     needs: [test, linux, windows, android]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
+    env:
+      TARGET_RELEASE_REPO: ${{ vars.RELEASE_REPO || 'Maksim426/TL-X1-ring-remote-release' }}
     steps:
+      - name: Check cross-repo release token
+        shell: bash
+        env:
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
+        run: |
+          if [[ "${HAS_RELEASE_TOKEN}" != "true" ]]; then
+            echo "::error::Секрет RELEASE_REPO_TOKEN не задан. Создайте Fine-grained PAT с правом Contents (Read and write) только для ${TARGET_RELEASE_REPO} и добавьте его в Settings → Secrets and variables → Actions → RELEASE_REPO_TOKEN."
+            exit 1
+          fi
+          echo "Публикация релиза настроена в репозиторий: ${TARGET_RELEASE_REPO}"
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v8
         with:
@@ -202,26 +215,40 @@ jobs:
           test -f release-assets/SHA256SUMS-android.txt
           ls release-assets/*.deb release-assets/*-linux-installer.sh release-assets/*.tar.gz
 
-      - name: Create & Publish GitHub Release
+      - name: Create & Publish GitHub Release to public repo
         uses: softprops/action-gh-release@v3
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
         with:
+          repository: ${{ env.TARGET_RELEASE_REPO }}
           tag_name: ${{ needs.test.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: "Пульт TL-X1 ${{ needs.test.outputs.tag }}"
+          name: "TL-X1 Ring Remote ${{ needs.test.outputs.tag }}"
           draft: false
           prerelease: false
           make_latest: "true"
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
           body: |
-            ## Управление 7-кнопочным Bluetooth-пультом TL-X1
+            ## WeaveNode Lab — Пульт TL-X1 (${{ needs.test.outputs.tag }})
 
-            Поддерживаемая модель: кнопочный пульт **TL-X1** (`▲ ◄ ♡ ► ▼`, `⏻`, камера).
+            Кроссплатформенное приложение для 7-кнопочного Bluetooth-пульта **TL-X1** (`▲ ◄ ♡ ► ▼`, `⏻`, камера).
+            Разработчик: **Максим Полиенко (WeaveNode Lab)**.
 
-            Готовые сборки и установщики:
-            - **Linux (установщик)**: `tl-x1-ring-remote-*-linux-installer.sh` (универсальный установщик для любого дистрибутива), `tl-x1-ring-remote_*.deb` (Debian/Ubuntu) и `*.tar.gz` (портативный архив)
-            - **Windows (установщик)**: `TL-X1-RingRemote-Setup-Windows.exe` (мастер установки в «Пуск» и автозапуск) и `TL-X1-RingRemote-Windows.exe` (портативный файл)
-            - **Android**: `TL-X1-RingRemote-Android.apk` (Android 8.0+)
+            ### Скачать готовые сборки
+            - **Windows 10 / 11**:
+              - `TL-X1-RingRemote-Setup-Windows.exe` — установщик (меню «Пуск», автозапуск)
+              - `TL-X1-RingRemote-Windows.exe` — портативная версия без установки
+            - **Linux (Hyprland, GNOME, KDE, Sway, X11)**:
+              - `tl-x1-ring-remote-*-linux-installer.sh` — универсальный установщик
+              - `tl-x1-ring-remote_*.deb` — пакет для Debian / Ubuntu
+              - `*.tar.gz` — портативный архив
+            - **Android 8.0+**:
+              - `TL-X1-RingRemote-Android.apk`
+
+            ### Контрольные суммы (SHA-256)
+            Файлы `SHA256SUMS-windows.txt`, `SHA256SUMS-linux.txt`, `SHA256SUMS-android.txt` прикреплены к релизу.
+
+            ### Поддержка проекта и Pro (50 ₽)
+            - Boosty: https://boosty.to/weavenode_lab
           files: release-assets/*
+
