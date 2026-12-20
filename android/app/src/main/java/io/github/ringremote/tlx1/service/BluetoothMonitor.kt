@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
 import androidx.core.content.ContextCompat
@@ -13,7 +14,10 @@ data class DeviceStatus(
     val bluetoothPermissionGranted: Boolean,
     val pairedTlx1Devices: List<String>,
     val accessibilityEnabled: Boolean,
-    val accessibilityConnected: Boolean = false
+    val accessibilityConnected: Boolean = false,
+    val foregroundServiceRunning: Boolean = false,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val notificationsGranted: Boolean = true
 )
 
 object BluetoothMonitor {
@@ -30,6 +34,16 @@ object BluetoothMonitor {
         } else {
             true
         }
+
+        val notifPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 
         val devices = if (hasPerm) {
             runCatching {
@@ -50,7 +64,10 @@ object BluetoothMonitor {
             bluetoothPermissionGranted = hasPerm,
             pairedTlx1Devices = devices,
             accessibilityEnabled = isAccessibilityEnabled(context),
-            accessibilityConnected = RingAccessibilityService.instance != null
+            accessibilityConnected = RingAccessibilityService.instance != null,
+            foregroundServiceRunning = RingForegroundService.isRunning(),
+            ignoringBatteryOptimizations = ignoringBattery,
+            notificationsGranted = notifPerm
         )
     }
 

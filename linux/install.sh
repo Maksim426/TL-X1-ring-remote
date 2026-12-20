@@ -83,6 +83,22 @@ install -m 755 "$SRC_DIR/uninstall.sh" "$APP_DIR/uninstall.sh"
 install -m 644 "$SRC_DIR/packaging/ring-remote.service" "$SYSTEMD_DIR/ring-remote.service"
 install -m 644 "$SRC_DIR/packaging/io.github.ringremote.RingRemote.desktop" "$APPS_DIR/io.github.ringremote.RingRemote.desktop"
 
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+mkdir -p "$AUTOSTART_DIR"
+cat > "$AUTOSTART_DIR/ring-remote-daemon.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Пульт TL-X1 (фоновый демон)
+Comment=Фоновый сервис перехвата 7-кнопочного Bluetooth-пульта TL-X1
+Exec=$BIN_DIR/ring-remote --daemon
+Icon=audio-headphones-symbolic
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
+EOF
+
 if [[ "$WITH_UDEV" -eq 1 ]]; then
   if run_privileged install -m 644 "$SRC_DIR/packaging/99-ring-remote.rules" /etc/udev/rules.d/99-ring-remote.rules; then
     run_privileged udevadm control --reload-rules || true
@@ -107,10 +123,16 @@ if [[ -f "$LOCK_FILE" ]]; then
   fi
 fi
 
+STARTED_DAEMON=0
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   systemctl --user enable ring-remote.service >/dev/null 2>&1 || true
-  systemctl --user restart ring-remote.service >/dev/null 2>&1 || systemctl --user start ring-remote.service >/dev/null 2>&1 || true
+  if systemctl --user restart ring-remote.service >/dev/null 2>&1 || systemctl --user start ring-remote.service >/dev/null 2>&1; then
+    STARTED_DAEMON=1
+  fi
+fi
+if [[ "$STARTED_DAEMON" -eq 0 ]] && command -v python3 >/dev/null 2>&1 && python3 -c 'import evdev' >/dev/null 2>&1; then
+  python3 "$APP_DIR/ringd.py" --daemon --if-not-running >/dev/null 2>&1 || true
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -122,5 +144,5 @@ case ":${PATH}:" in
   *) echo "==> Примечание: добавьте $BIN_DIR в PATH или запускайте: $BIN_DIR/ring-remote" ;;
 esac
 
-echo "==> Готово! Запуск GUI: ring-remote"
+echo "==> Готово! Запуск GUI: ring-remote (фоновый демон настроен в автозапуск)"
 echo "==> Диагностика: python3 $APP_DIR/ringd.py --check"

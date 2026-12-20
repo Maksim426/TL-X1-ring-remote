@@ -450,6 +450,28 @@ def detect_tlx1_devices() -> list[str]:
     return found
 
 
+SHOW_WINDOW_EVENT = "Local\\TL-X1-RingRemote-ShowWindow"
+STOP_DAEMON_EVENT = "Local\\TL-X1-RingRemote-StopDaemon"
+
+
+def build_autostart_command(
+    frozen: bool,
+    executable: str,
+    script_path: str,
+    pythonw_exists: bool | None = None,
+) -> str:
+    """Формирует команду автозапуска Windows в фоновом режиме трея (--tray)."""
+    from pathlib import Path, PureWindowsPath
+
+    if frozen:
+        return f'"{executable}" --tray'
+    exe_w = PureWindowsPath(executable)
+    pyw_str = str(exe_w.with_name("pythonw.exe"))
+    use_pyw = Path(pyw_str).is_file() if pythonw_exists is None else pythonw_exists
+    runner = pyw_str if (use_pyw and exe_w.name.lower() == "python.exe") else executable
+    return f'"{runner}" "{script_path}" --tray'
+
+
 def set_windows_autostart(enable: bool, exe_path: str | None = None) -> bool:
     """Включает или выключает автозапуск в HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."""
     if not IS_WINDOWS:
@@ -463,10 +485,10 @@ def set_windows_autostart(enable: bool, exe_path: str | None = None) -> bool:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
             if enable:
                 script_abs = str(Path(sys.argv[0]).resolve())
-                target = exe_path or (
-                    f'"{sys.executable}" --tray'
-                    if getattr(sys, "frozen", False)
-                    else f'"{sys.executable}" "{script_abs}" --tray'
+                target = exe_path or build_autostart_command(
+                    bool(getattr(sys, "frozen", False)),
+                    sys.executable,
+                    script_abs,
                 )
                 winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, target)
             else:
@@ -477,6 +499,80 @@ def set_windows_autostart(enable: bool, exe_path: str | None = None) -> bool:
         return True
     except OSError:
         return False
+
+
+def is_windows_autostart_enabled() -> bool:
+    """Проверяет наличие записи автозапуска в реестре текущего пользователя."""
+    if not IS_WINDOWS:
+        return False
+    import winreg  # type: ignore
+
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    value_name = "TL-X1-RingRemote"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, value_name)
+            return bool(str(val or "").strip())
+    except OSError:
+        return False
+
+
+def create_named_event(name: str):
+    """Создаёт или открывает Win32 auto-reset событие для межпроцессного управления фоном."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateEventW.restype = wintypes.HANDLE
+        return kernel32.CreateEventW(None, False, False, name)
+    except Exception:
+        return None
+
+
+def signal_named_event(name: str) -> bool:
+    """Подаёт сигнал существующему фоновому экземпляру через Win32 событие."""
+    if not IS_WINDOWS:
+        return False
+    EVENT_MODIFY_STATE = 0x0002
+    try:
+        kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.OpenEventW.restype = wintypes.HANDLE
+        kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+        kernel32.SetEvent.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        h = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, name)
+        if not h:
+            return False
+        try:
+            return bool(kernel32.SetEvent(h))
+        finally:
+            kernel32.CloseHandle(h)
+    except Exception:
+        return False
+
+
+def wait_named_event(handle, timeout_ms: int = 500) -> bool:
+    """Ожидает срабатывания Win32 события; возвращает True при WAIT_OBJECT_0."""
+    if not IS_WINDOWS or not handle:
+        return False
+    try:
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        return kernel32.WaitForSingleObject(handle, int(timeout_ms)) == 0
+    except Exception:
+        return False
+
+
+def close_handle(handle):
+    if not IS_WINDOWS or not handle:
+        return
+    try:
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(handle)
+    except Exception:
+        pass
 
 
 class KeyboardHook:

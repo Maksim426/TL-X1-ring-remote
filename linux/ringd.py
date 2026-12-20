@@ -1719,25 +1719,77 @@ class RingDaemon:
             pass
 
 
+def _daemonize():
+    """Отсоединяет процесс от терминала для постоянной работы в фоне."""
+    pid = os.fork()
+    if pid > 0:
+        os._exit(0)
+    os.setsid()
+    pid2 = os.fork()
+    if pid2 > 0:
+        os._exit(0)
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        os.dup2(devnull, 0)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+    finally:
+        if devnull > 2:
+            os.close(devnull)
+
+
 def main():
-    if "--version" in sys.argv:
+    args = set(sys.argv[1:])
+    if "--version" in args:
         print(f"ringd {C.VERSION} (TL-X1 7-Button Remote)")
         return 0
-    if "--check" in sys.argv:
+    if "--check" in args:
         return run_diagnostics()
-    if "--monitor" in sys.argv:
+    if "--monitor" in args:
         return run_monitor()
+    if "--status" in args:
+        pid = C.get_daemon_pid()
+        if pid is not None:
+            print(f"ringd работает в фоне (PID {pid})")
+            return 0
+        print("ringd не запущен")
+        return 3
+    if "--stop" in args:
+        pid = C.get_daemon_pid()
+        if pid is None:
+            print("ringd не запущен")
+            return 0
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            print(f"Не удалось остановить PID {pid}: {e}", file=sys.stderr)
+            return 1
+        for _ in range(25):
+            if C.get_daemon_pid() is None:
+                break
+            time.sleep(0.1)
+        print(f"ringd (PID {pid}) остановлен")
+        return 0
+
     if InputDevice is None or UInput is None or ecodes is None:
         print("Ошибка: установите python-evdev (например: sudo pacman -S python-evdev / sudo apt install python3-evdev)", file=sys.stderr)
         return 1
+
+    if "--if-not-running" in args and C.get_daemon_pid() is not None:
+        return 0
+
+    if "--daemon" in args or "--background" in args:
+        _daemonize()
 
     C.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     lock = open(C.LOCK_PATH, "a+", encoding="utf-8")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print("ringd уже запущен", file=sys.stderr)
         lock.close()
+        if "--if-not-running" in args:
+            return 0
+        print("ringd уже запущен", file=sys.stderr)
         return 1
     lock.seek(0)
     lock.truncate()
@@ -1761,3 +1813,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

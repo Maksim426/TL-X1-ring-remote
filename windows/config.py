@@ -320,6 +320,7 @@ def default_config():
             "notify": True,
             "intercept_enabled": True,
             "autostart": False,
+            "minimize_to_tray": True,
             "default_mode": "media",
         },
         "keymap": km,
@@ -436,7 +437,7 @@ def normalize(cfg):
         settings["hold_ms"] = max(250, min(3000, int(settings.get("hold_ms", 700))))
     except (TypeError, ValueError):
         settings["hold_ms"] = 700
-    for bk in ("scroll_invert", "mouse_decode", "notify", "intercept_enabled", "autostart"):
+    for bk in ("scroll_invert", "mouse_decode", "notify", "intercept_enabled", "autostart", "minimize_to_tray"):
         settings[bk] = bool(settings.get(bk, settings[bk]))
 
     tpl_by_id = {m["id"]: m["buttons"] for m in default_modes(keymap)} if repaired_slots else {}

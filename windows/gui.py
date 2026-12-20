@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -45,6 +46,10 @@ class RingWindowsApp:
         self.sel_mode_idx = 0
         self.sel_slot = "up"
         self.tray_icon = None
+        self._bg_events_running = True
+        self._show_evt = WI.create_named_event(WI.SHOW_WINDOW_EVENT)
+        self._stop_evt = WI.create_named_event(WI.STOP_DAEMON_EVENT)
+        self._bg_thread: threading.Thread | None = None
         self.root = tk.Tk()
         self.root.title(f"{C.APP_NAME} — Windows v{C.VERSION}")
         self.root.geometry("940x640")
@@ -64,8 +69,9 @@ class RingWindowsApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         if HAVE_TRAY:
             self._start_tray()
-        if start_minimized and HAVE_TRAY:
-            self.root.withdraw()
+        self._start_bg_event_listener()
+        if start_minimized:
+            self._hide_to_background()
         if self._config_error:
             self.status_lbl.configure(text=f"Внимание: {self._config_error} (сделаем .bak при сохранении)")
 
@@ -113,6 +119,7 @@ class RingWindowsApp:
 
         btn_bar = tk.Frame(top, bg=self.SURFACE)
         btn_bar.pack(side="right", padx=12)
+        ttk.Button(btn_bar, text="В фон (трей)", command=self._hide_to_background).pack(side="left", padx=4)
         ttk.Button(btn_bar, text="Импорт .toml", command=self._import_toml).pack(side="left", padx=4)
         ttk.Button(btn_bar, text="Экспорт .toml", command=self._export_toml).pack(side="left", padx=4)
         ttk.Button(btn_bar, text="Сохранить", style="Primary.TButton", command=self._save_all).pack(side="left", padx=4)
@@ -225,6 +232,7 @@ class RingWindowsApp:
 
         self.var_intercept = tk.BooleanVar(value=bool(s.get("intercept_enabled", True)))
         self.var_autostart = tk.BooleanVar(value=bool(s.get("autostart", False)))
+        self.var_min_to_tray = tk.BooleanVar(value=bool(s.get("minimize_to_tray", True)))
         self.var_notify = tk.BooleanVar(value=bool(s.get("notify", True)))
         self.var_scroll_inv = tk.BooleanVar(value=bool(s.get("scroll_invert", False)))
         self.var_mouse_decode = tk.BooleanVar(value=bool(s.get("mouse_decode", False)))
@@ -233,12 +241,20 @@ class RingWindowsApp:
 
         for text, var in (
             ("Перехватывать кнопки пульта TL-X1 в фоне", self.var_intercept),
+            ("Сворачивать в фон (трей) при закрытии окна", self.var_min_to_tray),
             ("Запускать вместе с Windows (автозапуск в трее)", self.var_autostart),
             ("Показывать уведомления о смене режима", self.var_notify),
             ("Инвертировать прокрутку (для кнопок со скроллом)", self.var_scroll_inv),
             ("Распознавать кнопки TL-X1, идущие как ЛКМ + сдвиг мыши", self.var_mouse_decode),
         ):
             ttk.Checkbutton(s_card, text=text, variable=var, command=self._apply_settings).pack(anchor="w", pady=3)
+
+        bg_row = tk.Frame(s_card, bg=self.SURFACE)
+        bg_row.pack(fill="x", pady=(8, 2))
+        tray_info = "Трей активен: перехват работает в фоне даже после закрытия окна." if HAVE_TRAY else "Сворачивание в панель задач сохраняет фоновый перехват."
+        tk.Label(bg_row, text=tray_info, bg=self.SURFACE, fg=self.MUTED, font=("Segoe UI", 8)).pack(side="left")
+        ttk.Button(bg_row, text="Остановить и выйти", command=self._quit_all).pack(side="right", padx=(6, 0))
+        ttk.Button(bg_row, text="Свернуть в фон", command=self._hide_to_background).pack(side="right")
 
         num_row = tk.Frame(s_card, bg=self.SURFACE)
         num_row.pack(fill="x", pady=(10, 0))
@@ -462,6 +478,7 @@ class RingWindowsApp:
         s = self.cfg["settings"]
         s["intercept_enabled"] = bool(self.var_intercept.get())
         s["autostart"] = bool(self.var_autostart.get())
+        s["minimize_to_tray"] = bool(self.var_min_to_tray.get())
         s["notify"] = bool(self.var_notify.get())
         s["scroll_invert"] = bool(self.var_scroll_inv.get())
         s["mouse_decode"] = bool(self.var_mouse_decode.get())
@@ -587,11 +604,66 @@ class RingWindowsApp:
 
         self._enqueue_ui(update)
 
+    def _toggle_tray_intercept(self):
+        def apply():
+            nxt = not bool(self.var_intercept.get())
+            self.var_intercept.set(nxt)
+            self._apply_settings()
+
+        self._enqueue_ui(apply)
+
+    def _toggle_tray_autostart(self):
+        def apply():
+            nxt = not bool(self.var_autostart.get())
+            self.var_autostart.set(nxt)
+            self._apply_settings()
+
+        self._enqueue_ui(apply)
+
+    def _show_window(self):
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+
+    def _hide_to_background(self):
+        if HAVE_TRAY and self.tray_icon is not None:
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def _start_bg_event_listener(self):
+        if not WI.IS_WINDOWS or (self._show_evt is None and self._stop_evt is None):
+            return
+
+        def worker():
+            while self._bg_events_running:
+                if self._show_evt is not None and WI.wait_named_event(self._show_evt, timeout_ms=250):
+                    self._enqueue_ui(self._show_window)
+                if self._stop_evt is not None and WI.wait_named_event(self._stop_evt, timeout_ms=250):
+                    self._enqueue_ui(self._quit_all)
+                    break
+
+        self._bg_thread = threading.Thread(target=worker, daemon=True)
+        self._bg_thread.start()
+
     def _start_tray(self):
         menu = pystray.Menu(
-            pystray.MenuItem("Открыть Пульт TL-X1", lambda: self._enqueue_ui(self.root.deiconify)),
+            pystray.MenuItem("Открыть Пульт TL-X1", lambda: self._enqueue_ui(self._show_window), default=True),
+            pystray.MenuItem(
+                "Перехват в фоне",
+                lambda: self._toggle_tray_intercept(),
+                checked=lambda _item: bool(self.cfg["settings"].get("intercept_enabled", True)),
+            ),
+            pystray.MenuItem(
+                "Автозапуск с Windows",
+                lambda: self._toggle_tray_autostart(),
+                checked=lambda _item: bool(self.cfg["settings"].get("autostart", False)),
+            ),
             pystray.MenuItem("Следующий режим", lambda: self.service.step_mode(1)),
-            pystray.MenuItem("Выход", lambda: self._enqueue_ui(self._quit_all)),
+            pystray.MenuItem("Выход (остановить фон)", lambda: self._enqueue_ui(self._quit_all)),
         )
         self.tray_icon = pystray.Icon("tl-x1-ring-remote", _make_tray_icon(), C.APP_NAME, menu)
         self.tray_icon.run_detached()
@@ -601,12 +673,13 @@ class RingWindowsApp:
         self._learning = False
         self._sync_settings_vars()
         self._save_guarded()
-        if HAVE_TRAY and self.tray_icon is not None:
-            self.root.withdraw()
+        if bool(self.cfg["settings"].get("minimize_to_tray", True)):
+            self._hide_to_background()
         else:
             self._quit_all()
 
     def _quit_all(self):
+        self._bg_events_running = False
         if self._poll_job is not None:
             try:
                 self.root.after_cancel(self._poll_job)
@@ -619,6 +692,10 @@ class RingWindowsApp:
                 self.tray_icon.stop()
             except Exception:
                 pass
+        WI.close_handle(self._show_evt)
+        WI.close_handle(self._stop_evt)
+        self._show_evt = None
+        self._stop_evt = None
         self.root.destroy()
 
     def run(self):

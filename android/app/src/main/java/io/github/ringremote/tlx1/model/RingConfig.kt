@@ -5,7 +5,8 @@ data class RingSettings(
     val holdMs: Int = 700,
     val scrollInvert: Boolean = false,
     val notify: Boolean = true,
-    val defaultMode: String = "media"
+    val defaultMode: String = "media",
+    val backgroundService: Boolean = true
 )
 
 data class RingMode(
@@ -148,6 +149,7 @@ object TomlCodec {
         appendLine("scroll_invert = ${cfg.settings.scrollInvert}")
         appendLine("notify = ${cfg.settings.notify}")
         appendLine("default_mode = ${q(cfg.settings.defaultMode)}")
+        appendLine("background_service = ${cfg.settings.backgroundService}")
         appendLine()
         appendLine("[keymap]")
         cfg.keymap.forEach { (k, v) -> appendLine("$k = ${q(v)}") }
@@ -175,6 +177,7 @@ object TomlCodec {
         var scrollInvert = false
         var notify = true
         var defaultMode = "media"
+        var backgroundService = true
 
         val keymap = defaultKeymap.toMutableMap()
         val buttons = defaultButtonLabels.toMutableMap()
@@ -207,6 +210,7 @@ object TomlCodec {
                     "scroll_invert" -> scrollInvert = value.equals("true", ignoreCase = true)
                     "notify" -> notify = value.equals("true", ignoreCase = true)
                     "default_mode" -> defaultMode = value
+                    "background_service" -> backgroundService = value.equals("true", ignoreCase = true)
                 }
                 "keymap" -> if (key in defaultKeymap) keymap[key] = value.uppercase()
                 "buttons" -> buttons[key.uppercase()] = value
@@ -235,7 +239,7 @@ object TomlCodec {
 
         val validDefault = if (parsedModes.any { it.id == defaultMode }) defaultMode else parsedModes.first().id
         return RingConfig(
-            settings = RingSettings(modeButton, holdMs, scrollInvert, notify, validDefault),
+            settings = RingSettings(modeButton, holdMs, scrollInvert, notify, validDefault, backgroundService),
             keymap = keymap,
             buttons = filteredButtons,
             modes = parsedModes

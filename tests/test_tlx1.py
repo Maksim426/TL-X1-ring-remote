@@ -1161,6 +1161,56 @@ class WindowsInputModuleTests(unittest.TestCase):
         self.assertEqual(self.wi.classify_pointer_burst(80, 0), "TLX1_RIGHT")
         self.assertEqual(self.wi.classify_pointer_burst(5, -4), "TLX1_CENTER")
 
+    def test_windows_autostart_command_and_minimize_to_tray_setting(self):
+        self.assertEqual(
+            self.wi.build_autostart_command(True, r"C:\Apps\TL-X1.exe", r"C:\Apps\main.py"),
+            r'"C:\Apps\TL-X1.exe" --tray',
+        )
+        self.assertEqual(
+            self.wi.build_autostart_command(False, r"C:\Py\python.exe", r"C:\App\main.py", pythonw_exists=True),
+            r'"C:\Py\pythonw.exe" "C:\App\main.py" --tray',
+        )
+        self.assertEqual(
+            self.wi.build_autostart_command(False, r"C:\Py\python.exe", r"C:\App\main.py", pythonw_exists=False),
+            r'"C:\Py\python.exe" "C:\App\main.py" --tray',
+        )
+        win_cfg = _load_module("tlx1_win_config_bg", ROOT / "windows" / "config.py")
+        d = win_cfg.default_config()
+        self.assertTrue(d["settings"]["minimize_to_tray"])
+        self.assertFalse(win_cfg.normalize({"settings": {"minimize_to_tray": False}})["settings"]["minimize_to_tray"])
+
+
+class LinuxBackgroundAutostartTests(unittest.TestCase):
+    def setUp(self):
+        self.linux_cfg = _load_module("tlx1_linux_config_bg", ROOT / "linux" / "config.py")
+
+    def test_xdg_autostart_create_disable_and_system_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            xdg_cfg = tdir / "xdg_cfg"
+            sys_desktop = tdir / "etc_autostart.desktop"
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_cfg)}), \
+                 patch.object(self.linux_cfg, "SYSTEM_AUTOSTART_DESKTOP", sys_desktop):
+                self.assertFalse(self.linux_cfg.is_xdg_daemon_autostart_enabled())
+                self.assertTrue(self.linux_cfg.set_xdg_daemon_autostart(True, "/usr/bin/ring-remote --daemon"))
+                self.assertTrue(self.linux_cfg.is_xdg_daemon_autostart_enabled())
+                txt = self.linux_cfg.autostart_desktop_path().read_text(encoding="utf-8")
+                self.assertIn("Exec=/usr/bin/ring-remote --daemon", txt)
+                self.assertNotIn("Hidden=true", txt)
+
+                # Without system-wide file, disabling unlinks user file
+                self.assertTrue(self.linux_cfg.set_xdg_daemon_autostart(False, "/usr/bin/ring-remote --daemon"))
+                self.assertFalse(self.linux_cfg.autostart_desktop_path().exists())
+                self.assertFalse(self.linux_cfg.is_xdg_daemon_autostart_enabled())
+
+                # With system-wide file, disabling writes Hidden=true override
+                sys_desktop.write_text("[Desktop Entry]\n", encoding="utf-8")
+                self.assertTrue(self.linux_cfg.is_xdg_daemon_autostart_enabled())
+                self.assertTrue(self.linux_cfg.set_xdg_daemon_autostart(False, "/usr/bin/ring-remote --daemon"))
+                self.assertTrue(self.linux_cfg.autostart_desktop_path().exists())
+                self.assertFalse(self.linux_cfg.is_xdg_daemon_autostart_enabled())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

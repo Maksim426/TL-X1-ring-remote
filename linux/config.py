@@ -721,3 +721,93 @@ def pop_cmds() -> list[dict]:
                 except OSError:
                     pass
     return cmds
+
+
+SYSTEM_AUTOSTART_DESKTOP = Path("/etc/xdg/autostart/ring-remote-daemon.desktop")
+
+
+def autostart_desktop_path() -> Path:
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "autostart" / "ring-remote-daemon.desktop"
+
+
+def render_autostart_desktop(exec_cmd: str, hidden: bool = False) -> str:
+    lines = [
+        "[Desktop Entry]",
+        "Type=Application",
+        "Version=1.0",
+        "Name=Пульт TL-X1 (фоновый демон)",
+        "Comment=Фоновый сервис перехвата 7-кнопочного Bluetooth-пульта TL-X1",
+        f"Exec={exec_cmd}",
+        "Icon=audio-headphones-symbolic",
+        "Terminal=false",
+        "NoDisplay=true",
+        "Categories=Utility;",
+        "X-GNOME-Autostart-enabled=true",
+    ]
+    if hidden:
+        lines.append("Hidden=true")
+    return "\n".join(lines) + "\n"
+
+
+def is_xdg_daemon_autostart_enabled() -> bool:
+    user_file = autostart_desktop_path()
+    if user_file.is_file():
+        try:
+            txt = user_file.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.lower().startswith("hidden="):
+                return s.split("=", 1)[1].strip().lower() != "true"
+        return True
+    return SYSTEM_AUTOSTART_DESKTOP.is_file()
+
+
+def set_xdg_daemon_autostart(enable: bool, exec_cmd: str) -> bool:
+    user_file = autostart_desktop_path()
+    try:
+        if enable:
+            _write_atomic(user_file, render_autostart_desktop(exec_cmd, hidden=False))
+        else:
+            if SYSTEM_AUTOSTART_DESKTOP.is_file():
+                _write_atomic(user_file, render_autostart_desktop(exec_cmd, hidden=True))
+            elif user_file.exists():
+                user_file.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def get_daemon_pid() -> int | None:
+    """Возвращает PID живого процесса ringd.py по LOCK_PATH или STATE_PATH, либо None."""
+    candidates: list[int] = []
+    try:
+        if LOCK_PATH.is_file():
+            raw = LOCK_PATH.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.isdigit():
+                candidates.append(int(raw))
+    except OSError:
+        pass
+    st = read_state()
+    if isinstance(st, dict) and isinstance(st.get("pid"), int):
+        candidates.append(int(st["pid"]))
+    seen: set[int] = set()
+    for pid in candidates:
+        if pid <= 0 or pid in seen:
+            continue
+        seen.add(pid)
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        try:
+            if proc_cmd.is_file():
+                cmd = proc_cmd.read_bytes().decode("utf-8", errors="ignore")
+                if "ringd" in cmd:
+                    return pid
+            else:
+                os.kill(pid, 0)
+                return pid
+        except OSError:
+            continue
+    return None
+

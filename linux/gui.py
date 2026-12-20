@@ -1557,22 +1557,101 @@ class RingApp(Adw.Application):
         dm_entry.connect("entry-activated", apply_dm)
         dm_entry.add_suffix(dm_apply_btn)
         g3.add(dm_entry)
-        sr = Adw.ActionRow(title="ring-remote.service", subtitle=f"Версия {C.VERSION} · демон работает даже когда окно закрыто")
+
+        daemon_pid = C.get_daemon_pid()
+        autostart_on = self._is_background_autostart_enabled()
+        bg_sw = Adw.SwitchRow(
+            title="Постоянно работать в фоне (автозапуск)",
+            subtitle="Автозапуск при входе (systemd + XDG); демон продолжает перехват после закрытия окна",
+        )
+        bg_sw.set_active(autostart_on)
+        bg_sw.connect("notify::active", lambda r, _: self._set_background_autostart(r.get_active()))
+        g3.add(bg_sw)
+
+        svc_sub = (
+            f"Версия {C.VERSION} · работает в фоне (PID {daemon_pid})"
+            if daemon_pid
+            else f"Версия {C.VERSION} · демон сейчас остановлен"
+        )
+        sr = Adw.ActionRow(title="Фоновый сервис ringd", subtitle=svc_sub)
+        self._svc_status_row = sr
         bb = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        en = Gtk.Button(label="Автозапуск вкл.")
-        en.connect("clicked", lambda *_: self._svc("enable", "--now"))
-        rs = Gtk.Button(label="Перезапустить")
-        rs.connect("clicked", lambda *_: self._svc("restart"))
+        rs = Gtk.Button(label="Запустить / Перезапустить")
+        rs.connect("clicked", lambda *_: self._start_daemon_now(restart=True))
+        stop_b = Gtk.Button(label="Остановить")
+        stop_b.connect("clicked", lambda *_: self._stop_daemon_now())
         st_b = Gtk.Button(label="Диагностика")
         st_b.connect("clicked", lambda *_: self._show_diagnostics())
-        bb.append(en)
         bb.append(rs)
+        bb.append(stop_b)
         bb.append(st_b)
         sr.add_suffix(bb)
         g3.add(sr)
         page.append(g3)
 
         self._set_page(self._wrap(page))
+
+    def _is_background_autostart_enabled(self) -> bool:
+        try:
+            r = subprocess.run(
+                ["systemctl", "--user", "is-enabled", "ring-remote.service"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if r.returncode == 0 and "enabled" in (r.stdout or ""):
+                return True
+        except Exception:
+            pass
+        return C.is_xdg_daemon_autostart_enabled()
+
+    def _daemon_autostart_cmd(self) -> str:
+        bin_local = Path.home() / ".local" / "bin" / "ring-remote"
+        ringd_py = Path(__file__).resolve().parent / "ringd.py"
+        if bin_local.is_file() and ringd_py.resolve() == (Path.home() / ".local" / "share" / "ring-remote" / "ringd.py").resolve():
+            return f"{bin_local} --daemon"
+        if Path("/usr/bin/ring-remote").is_file() and ringd_py.resolve() == Path("/usr/share/ring-remote/ringd.py").resolve():
+            return "/usr/bin/ring-remote --daemon"
+        return f"{sys.executable} {ringd_py} --daemon --if-not-running"
+
+    def _set_background_autostart(self, enable: bool):
+        import threading
+
+        exec_cmd = self._daemon_autostart_cmd()
+
+        def worker():
+            xdg_ok = C.set_xdg_daemon_autostart(enable, exec_cmd)
+            sys_ok = False
+            try:
+                action = ("enable", "--now") if enable else ("disable", "--now")
+                r = subprocess.run(
+                    ["systemctl", "--user", *action, "ring-remote.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+                sys_ok = r.returncode == 0
+            except Exception:
+                sys_ok = False
+            if enable and not sys_ok:
+                ringd_py = Path(__file__).resolve().parent / "ringd.py"
+                try:
+                    subprocess.Popen(
+                        [sys.executable, str(ringd_py), "--daemon", "--if-not-running"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    pass
+            if enable:
+                msg = "Фоновый автозапуск включён" if (sys_ok or xdg_ok) else "Не удалось включить автозапуск"
+            else:
+                msg = "Фоновый автозапуск выключен"
+            GLib.idle_add(self.set_subtitle, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _show_diagnostics(self):
         import threading
@@ -1644,8 +1723,39 @@ class RingApp(Adw.Application):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _start_daemon_now(self):
-        import os
+    def _stop_daemon_now(self):
+        import signal
+        import threading
+
+        ringd_py = Path(__file__).resolve().parent / "ringd.py"
+
+        def worker():
+            stopped_systemd = False
+            try:
+                r = subprocess.run(
+                    ["systemctl", "--user", "stop", "ring-remote.service"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                )
+                stopped_systemd = r.returncode == 0
+            except Exception:
+                pass
+            if not stopped_systemd:
+                try:
+                    subprocess.run([sys.executable, str(ringd_py), "--stop"], capture_output=True, timeout=4.0)
+                except Exception:
+                    pid = C.get_daemon_pid()
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except OSError:
+                            pass
+            GLib.idle_add(self.set_subtitle, "Фоновый демон ringd остановлен")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_daemon_now(self, restart: bool = False):
         import signal
         import threading
 
@@ -1653,20 +1763,23 @@ class RingApp(Adw.Application):
         self.start_daemon_btn.set_sensitive(False)
 
         def worker():
-            msg = "Демон запущен"
+            msg = "Демон запущен в фоне"
             started = False
             st = C.read_state() or {}
-            old_pid = st.get("pid")
+            old_pid = st.get("pid") or C.get_daemon_pid()
             old_ver = str(st.get("version") or "")
-            if old_ver and old_ver != C.VERSION and isinstance(old_pid, int) and old_pid > 0:
+            if (restart or (old_ver and old_ver != C.VERSION)) and isinstance(old_pid, int) and old_pid > 0:
                 try:
                     os.kill(old_pid, signal.SIGTERM)
                     time.sleep(0.25)
                 except OSError:
                     pass
-            # Пробуем перезапустить локальный ringd если systemd указывает на старую установленную копию
             installed_ringd = Path.home() / ".local" / "share" / "ring-remote" / "ringd.py"
-            use_systemd = (ringd_py.resolve() == installed_ringd.resolve()) or Path("/usr/share/ring-remote/ringd.py").resolve() == ringd_py.resolve()
+            sys_ringd = Path("/usr/share/ring-remote/ringd.py")
+            use_systemd = (
+                (installed_ringd.exists() and ringd_py.resolve() == installed_ringd.resolve())
+                or (sys_ringd.exists() and ringd_py.resolve() == sys_ringd.resolve())
+            )
             if use_systemd:
                 try:
                     r = subprocess.run(
@@ -1681,7 +1794,7 @@ class RingApp(Adw.Application):
             if not started:
                 try:
                     subprocess.Popen(
-                        [sys.executable, str(ringd_py)],
+                        [sys.executable, str(ringd_py), "--daemon", "--if-not-running"],
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -1863,6 +1976,7 @@ class RingApp(Adw.Application):
             fresh = isinstance(st, dict) and (time.time() - float(st.get("updated", 0)) < 5.0)
         except (TypeError, ValueError):
             fresh = False
+        svc_row = getattr(self, "_svc_status_row", None)
         if not fresh:
             msg = "○ Демон не запущен — нажмите «Запустить демон» справа"
             if self._config_error:
@@ -1870,9 +1984,15 @@ class RingApp(Adw.Application):
             self.status_label.set_text(msg)
             self.start_daemon_btn.set_label("Запустить демон")
             self.start_daemon_btn.set_visible(True)
+            if svc_row is not None:
+                svc_row.set_subtitle(f"Версия {C.VERSION} · демон сейчас остановлен")
             return True
 
         daemon_ver = str(st.get("version") or "")
+        daemon_pid = st.get("pid")
+        if svc_row is not None:
+            pid_txt = f"PID {daemon_pid}" if daemon_pid else "активен"
+            svc_row.set_subtitle(f"Версия {daemon_ver or C.VERSION} · работает в фоне ({pid_txt})")
         if daemon_ver and daemon_ver != C.VERSION:
             self.status_label.set_text(
                 f"⚠ Запущен старый демон v{daemon_ver} (интерфейс v{C.VERSION}) — нажмите «Перезапустить демон»"

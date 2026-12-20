@@ -56,16 +56,20 @@ import io.github.ringremote.tlx1.model.actionSummary
 import io.github.ringremote.tlx1.model.physicalSlots
 import io.github.ringremote.tlx1.service.DeviceStatus
 import io.github.ringremote.tlx1.service.RingAccessibilityService
+import io.github.ringremote.tlx1.service.RingForegroundService
 
 @Composable
 fun RingRemoteScreen(
     deviceStatus: DeviceStatus,
     onRequestBtPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestIgnoreBatteryOptimization: () -> Unit,
     onExportToml: () -> Unit,
     onImportToml: () -> Unit,
     onRefreshStatus: () -> Unit
 ) {
     val context = LocalContext.current
+    val fgRunning by RingForegroundService.isRunningFlow.collectAsState()
     val cfg by ConfigRepository.configFlow.collectAsState()
     val activeModeId by ConfigRepository.activeModeId.collectAsState()
     val lastEvent by ConfigRepository.lastEvent.collectAsState()
@@ -130,10 +134,27 @@ fun RingRemoteScreen(
                         fontSize = 13.sp,
                         color = if (deviceStatus.accessibilityConnected) RingText else RingMuted
                     )
+                    val bgText = when {
+                        cfg.settings.backgroundService && (fgRunning || deviceStatus.foregroundServiceRunning) ->
+                            "Фоновый сервис: работает в фоне" +
+                                if (deviceStatus.ignoringBatteryOptimizations) " · батарея без ограничений" else " · рекомендуется снять ограничение батареи"
+                        cfg.settings.backgroundService ->
+                            "Фоновый сервис: запускается..."
+                        else ->
+                            "Фоновый сервис: выключен (система может выгрузить приложение)"
+                    }
+                    Text(
+                        bgText,
+                        fontSize = 12.sp,
+                        color = if (fgRunning || deviceStatus.foregroundServiceRunning) RingText else RingMuted
+                    )
                     if (lastEvent.isNotBlank()) {
                         Text("Последнее событие: $lastEvent", fontSize = 12.sp, color = RingMuted)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (!deviceStatus.accessibilityConnected) {
                             Button(
                                 onClick = {
@@ -147,6 +168,16 @@ fun RingRemoteScreen(
                         if (!deviceStatus.bluetoothPermissionGranted) {
                             OutlinedButton(onClick = onRequestBtPermission) {
                                 Text("Разрешить BT")
+                            }
+                        }
+                        if (!deviceStatus.notificationsGranted) {
+                            OutlinedButton(onClick = onRequestNotificationPermission) {
+                                Text("Уведомления")
+                            }
+                        }
+                        if (!deviceStatus.ignoringBatteryOptimizations) {
+                            OutlinedButton(onClick = onRequestIgnoreBatteryOptimization) {
+                                Text("Без ограничений батареи")
                             }
                         }
                         TextButton(onClick = onRefreshStatus) {
@@ -277,7 +308,10 @@ fun RingRemoteScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { ConfigRepository.setActiveMode(context, mode.id) },
+                                onClick = {
+                                    ConfigRepository.setActiveMode(context, mode.id)
+                                    RingForegroundService.refreshNotification(context)
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = RingText, contentColor = RingBg),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -398,6 +432,31 @@ fun RingRemoteScreen(
                                     ConfigRepository.update(context) { latest ->
                                         latest.copy(settings = latest.settings.copy(notify = it))
                                     }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Постоянная работа в фоне", color = RingText, fontSize = 14.sp)
+                                Text(
+                                    "Держит фоновый сервис и автозапуск после перезагрузки",
+                                    color = RingMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = cfg.settings.backgroundService,
+                                onCheckedChange = { enabled ->
+                                    ConfigRepository.update(context) { latest ->
+                                        latest.copy(settings = latest.settings.copy(backgroundService = enabled))
+                                    }
+                                    RingForegroundService.sync(context)
+                                    onRefreshStatus()
                                 }
                             )
                         }

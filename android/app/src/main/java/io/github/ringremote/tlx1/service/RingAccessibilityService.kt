@@ -42,7 +42,11 @@ class RingAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        ConfigRepository.ensureLoaded(this)
+        val cfg = ConfigRepository.ensureLoaded(this)
+        if (cfg.settings.backgroundService) {
+            RingForegroundService.sync(this)
+        }
+        RingForegroundService.refreshNotification(this)
         ConfigRepository.postEvent("Служба TL-X1 активна")
     }
 
@@ -64,12 +68,14 @@ class RingAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         if (instance === this) instance = null
         clearHoldTimers()
+        RingForegroundService.refreshNotification(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
         clearHoldTimers()
+        RingForegroundService.refreshNotification(this)
         super.onDestroy()
     }
 
@@ -126,6 +132,7 @@ class RingAccessibilityService : AccessibilityService() {
                 val r = Runnable {
                     holdFired.add(keyName)
                     val nextName = ConfigRepository.stepMode(this, 1)
+                    RingForegroundService.refreshNotification(this)
                     if (cfg.settings.notify && nextName.isNotBlank()) {
                         Toast.makeText(this, "TL-X1: $nextName", Toast.LENGTH_SHORT).show()
                     }
@@ -232,9 +239,18 @@ class RingAccessibilityService : AccessibilityService() {
                 }
             }
             "mode" -> when {
-                rest == "next" -> ConfigRepository.stepMode(this, 1)
-                rest == "prev" -> ConfigRepository.stepMode(this, -1)
-                rest.startsWith("set:") -> ConfigRepository.setActiveMode(this, rest.removePrefix("set:"))
+                rest == "next" -> {
+                    ConfigRepository.stepMode(this, 1)
+                    RingForegroundService.refreshNotification(this)
+                }
+                rest == "prev" -> {
+                    ConfigRepository.stepMode(this, -1)
+                    RingForegroundService.refreshNotification(this)
+                }
+                rest.startsWith("set:") -> {
+                    ConfigRepository.setActiveMode(this, rest.removePrefix("set:"))
+                    RingForegroundService.refreshNotification(this)
+                }
             }
         }
     }

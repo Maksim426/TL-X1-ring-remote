@@ -28,6 +28,7 @@ mkdir -p \
   "$BUILD_ROOT/usr/share/ring-remote" \
   "$BUILD_ROOT/usr/bin" \
   "$BUILD_ROOT/usr/share/applications" \
+  "$BUILD_ROOT/etc/xdg/autostart" \
   "$BUILD_ROOT/usr/lib/systemd/user" \
   "$BUILD_ROOT/usr/lib/udev/rules.d"
 
@@ -38,7 +39,28 @@ install -m 755 "$SRC_DIR/gui.py" "$BUILD_ROOT/usr/share/ring-remote/gui.py"
 
 cat > "$BUILD_ROOT/usr/bin/ring-remote" << 'EOF'
 #!/usr/bin/env bash
-exec /usr/bin/python3 /usr/share/ring-remote/gui.py "$@"
+case "${1:-}" in
+  --daemon|--background|--bg)
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user cat ring-remote.service >/dev/null 2>&1; then
+      if systemctl --user start ring-remote.service >/dev/null 2>&1; then
+        exit 0
+      fi
+    fi
+    exec /usr/bin/python3 /usr/share/ring-remote/ringd.py --daemon --if-not-running
+    ;;
+  --stop-daemon|--stop)
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user stop ring-remote.service >/dev/null 2>&1 || true
+    fi
+    exec /usr/bin/python3 /usr/share/ring-remote/ringd.py --stop
+    ;;
+  --status)
+    exec /usr/bin/python3 /usr/share/ring-remote/ringd.py --status
+    ;;
+  *)
+    exec /usr/bin/python3 /usr/share/ring-remote/gui.py "$@"
+    ;;
+esac
 EOF
 chmod 755 "$BUILD_ROOT/usr/bin/ring-remote"
 
@@ -51,18 +73,32 @@ chmod 755 "$BUILD_ROOT/usr/bin/ringd"
 cat > "$BUILD_ROOT/usr/lib/systemd/user/ring-remote.service" << 'EOF'
 [Unit]
 Description=TL-X1 Ring Remote daemon (ringd)
-After=graphical-session.target bluetooth.target
-PartOf=graphical-session.target
+After=bluetooth.target graphical-session.target
+Wants=graphical-session.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /usr/share/ring-remote/ringd.py
-Restart=on-failure
+Restart=always
 RestartSec=2
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=default.target
+EOF
+
+cat > "$BUILD_ROOT/etc/xdg/autostart/ring-remote-daemon.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Пульт TL-X1 (фоновый демон)
+Comment=Фоновый сервис перехвата 7-кнопочного Bluetooth-пульта TL-X1
+Exec=/usr/bin/ring-remote --daemon
+Icon=audio-headphones-symbolic
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
 EOF
 
 install -m 644 "$SRC_DIR/packaging/99-ring-remote.rules" "$BUILD_ROOT/usr/lib/udev/rules.d/99-ring-remote.rules"

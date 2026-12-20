@@ -3,4 +3,6 @@
     <string name="app_name">Пульт TL-X1</string>
     <string name="accessibility_label">Управление 7-кнопочным пультом TL-X1</string>
     <string name="accessibility_description">Перехватывает нажатия 7 физических кнопок Bluetooth-пульта TL-X1, переключает режимы и выполняет действия медиа, громкости, прокрутки экрана и навигации.</string>
+    <string name="fg_channel_name">Фоновый перехват TL-X1</string>
+    <string name="fg_channel_desc">Постоянное тихое уведомление для стабильной работы перехвата кнопок TL-X1 в фоне.</string>
 </resources>
