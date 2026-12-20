@@ -26,23 +26,9 @@
 
 Поддерживаются множественные режимы (Медиа, Стрелки, Окна, Команды, Игра и пользовательские), переключение режимов долгим удержанием назначенной кнопки, обучение коду кнопки с пульта и простая строка для собственной терминальной команды (`exec:...`).
 
-## Публикация и скачивание готовых файлов (2 репозитория)
+## Скачивание готовых файлов (Releases и сайт)
 
-Для защиты исходного кода используется схема из двух репозиториев:
-1. **Этот репозиторий (Private)** — хранит исходный код, тесты и GitHub Actions сборку.
-2. **Публичный репозиторий релизов ([`Maksim426/TL-X1-ring-remote-release`](https://github.com/Maksim426/TL-X1-ring-remote-release))** — содержит только готовые файлы для скачивания (`.exe`, `.deb`, `.sh`, `.tar.gz`, `.apk`) и контрольные суммы SHA-256.
-
-### Как включить автопубликацию релизов и сайта
-1. В публичном репозитории `https://github.com/Maksim426/TL-X1-ring-remote-release` включите **GitHub Pages**: `Settings → Pages → Build and deployment → Source: Deploy from a branch → main / (root)`. (Сайт автоматически откроется по адресу `https://maksim426.github.io/TL-X1-ring-remote-release/`.)
-2. Переведите основной репозиторий с исходным кодом в **Private** (`Settings → General → Danger Zone → Change repository visibility`).
-3. Выпустите Fine-grained Personal Access Token в GitHub (`Settings → Developer settings → Personal access tokens → Fine-grained tokens`) с доступом **только к `TL-X1-ring-remote-release`** и правом **`Contents: Read and write`**.
-4. Добавьте этот токен в **приватный** репозиторий: `Settings → Secrets and variables → Actions → New repository secret` с именем **`RELEASE_REPO_TOKEN`**.
-5. При каждом `push` в `main`/`master`:
-   - `build-all.yml` собирает `.exe`, `.sh`, `.deb`, `.tar.gz`, `.apk` и SHA-256, публикует релиз **и обновляет `index.html`, `README.md`, `LICENSE` в `TL-X1-ring-remote-release`** (исходный код туда не попадает);
-   - `sync-release-site.yml` отдельно обновляет только страницу сайта за ~10 секунд при изменении файлов в `release-repo/`.
-   - Если предпочитаете деплой через GitHub Actions вместо ветки `main / (root)`, добавьте файл `release-repo/.github/workflows/deploy-pages.yml` во второй репозиторий и выберите `Source: GitHub Actions`.
-
-### Что скачивать пользователям
+Релизы публикуются автоматически прямо в разделе **[Releases](https://github.com/Maksim426/TL-X1-ring-remote/releases)** этого репозитория (при каждом `push` в `main`/`master` и по тегам `v*`):
 - **Linux**: `tl-x1-ring-remote-<версия>-linux-installer.sh` (универсальный установщик), `tl-x1-ring-remote_<версия>_all.deb` (Debian/Ubuntu) или `*.tar.gz`
 - **Windows**: `TL-X1-RingRemote-Setup-Windows.exe` (установщик) или `TL-X1-RingRemote-Windows.exe` (портативный)
 - **Android**: `TL-X1-RingRemote-Android.apk`
@@ -51,6 +37,12 @@
   git tag v1.0.0
   git push origin v1.0.0
   ```
+
+### Страница скачивания (GitHub Pages)
+Workflow `.github/workflows/deploy-pages.yml` публикует страницу `release-repo/index.html` прямо из этого репозитория (включите `Settings → Pages → Source: GitHub Actions`).
+
+### Добровольная поддержка проекта
+- Boosty: https://boosty.to/weavenode_lab
 
 ## Локальные проверки
 

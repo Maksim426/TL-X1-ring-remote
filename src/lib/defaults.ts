@@ -18,7 +18,7 @@ export const BOOSTY_URL = 'https://boosty.to/weavenode_lab';
 export const PRO_PRICE_RUB = 50;
 export const SCHEMA_VERSION = 2;
 
-export const RELEASE_REPO_SLUG = 'Maksim426/TL-X1-ring-remote-release';
+export const RELEASE_REPO_SLUG = 'Maksim426/TL-X1-ring-remote';
 export const RELEASE_REPO_URL = `https://github.com/${RELEASE_REPO_SLUG}`;
 export const RELEASES_PAGE_URL = `${RELEASE_REPO_URL}/releases`;
 export const RELEASES_LATEST_URL = `${RELEASE_REPO_URL}/releases/latest`;

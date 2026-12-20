@@ -196,22 +196,9 @@ jobs:
     needs: [test, linux, windows, android]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
-      contents: read
+      contents: write
     runs-on: ubuntu-latest
-    env:
-      TARGET_RELEASE_REPO: ${{ vars.RELEASE_REPO || 'Maksim426/TL-X1-ring-remote-release' }}
     steps:
-      - name: Check cross-repo release token
-        shell: bash
-        env:
-          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
-        run: |
-          if [[ "${HAS_RELEASE_TOKEN}" != "true" ]]; then
-            echo "::error::Секрет RELEASE_REPO_TOKEN не задан. Создайте Fine-grained PAT с правом Contents (Read and write) только для ${TARGET_RELEASE_REPO} и добавьте его в Settings → Secrets and variables → Actions → RELEASE_REPO_TOKEN."
-            exit 1
-          fi
-          echo "Публикация релиза настроена в репозиторий: ${TARGET_RELEASE_REPO}"
-
       - name: Download all platform artifacts
         uses: actions/download-artifact@v8
         with:
@@ -229,18 +216,18 @@ jobs:
           test -f release-assets/SHA256SUMS-android.txt
           ls release-assets/*.deb release-assets/*-linux-installer.sh release-assets/*.tar.gz
 
-      - name: Create & Publish GitHub Release to public repo
+      - name: Create & Publish GitHub Release
         uses: softprops/action-gh-release@v3
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          repository: ${{ env.TARGET_RELEASE_REPO }}
           tag_name: ${{ needs.test.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "TL-X1 Ring Remote ${{ needs.test.outputs.tag }}"
           draft: false
           prerelease: false
           make_latest: "true"
-          generate_release_notes: false
+          generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
             ## WeaveNode Lab — Пульт TL-X1 (${{ needs.test.outputs.tag }})
@@ -262,41 +249,6 @@ jobs:
             ### Контрольные суммы (SHA-256)
             Файлы `SHA256SUMS-windows.txt`, `SHA256SUMS-linux.txt`, `SHA256SUMS-android.txt` прикреплены к релизу.
 
-            ### Поддержка проекта и Pro (50 ₽)
+            ### Добровольная поддержка проекта
             - Boosty: https://boosty.to/weavenode_lab
           files: release-assets/*
-
-      - name: Checkout main repository (site assets only)
-        uses: actions/checkout@v7
-        with:
-          path: source-repo
-          sparse-checkout: |
-            release-repo
-
-      - name: Checkout public release repository
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ env.TARGET_RELEASE_REPO }}
-          token: ${{ secrets.RELEASE_REPO_TOKEN }}
-          path: target-release-repo
-          persist-credentials: true
-
-      - name: Sync official download site to public repo
-        shell: bash
-        working-directory: target-release-repo
-        run: |
-          cp ../source-repo/release-repo/index.html ./index.html
-          cp ../source-repo/release-repo/README.md ./README.md
-          cp ../source-repo/release-repo/LICENSE ./LICENSE
-          touch ./.nojekyll
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add index.html README.md LICENSE .nojekyll
-          if git diff --cached --quiet; then
-            echo "Сайт и описание уже актуальны — изменений нет."
-            exit 0
-          fi
-          git commit -m "chore(site): update download page for ${{ needs.test.outputs.tag }}"
-          git push origin HEAD
-
-

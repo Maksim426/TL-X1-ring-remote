@@ -1,14 +1,12 @@
 # TL-X1 Ring Remote — Официальные релизы
 
-Здесь публикуются **только готовые сборки и установщики** приложения **WeaveNode Lab — Пульт TL-X1** для Windows, Linux и Android.
+Здесь собраны готовые сборки и установщики приложения **WeaveNode Lab — Пульт TL-X1** для Windows, Linux и Android.
 
-Исходный код проекта находится в закрытом репозитории разработчика (**Максим Полиенко / WeaveNode Lab**).
-
-Официальная страница скачивания: `https://maksim426.github.io/TL-X1-ring-remote-release/` (включается в `Settings → Pages → Source: Deploy from a branch (main / root)` благодаря файлу `index.html`).
+Официальная страница скачивания: `https://maksim426.github.io/TL-X1-ring-remote/` (публикуется из `release-repo/index.html` через GitHub Pages).
 
 ## Скачать последнюю версию
 
-Откройте раздел **[Releases → Latest](https://github.com/Maksim426/TL-X1-ring-remote-release/releases/latest)** и выберите файл для вашей системы:
+Откройте раздел **[Releases → Latest](https://github.com/Maksim426/TL-X1-ring-remote/releases/latest)** и выберите файл для вашей системы:
 
 | Платформа | Файл | Назначение |
 |---|---|---|
