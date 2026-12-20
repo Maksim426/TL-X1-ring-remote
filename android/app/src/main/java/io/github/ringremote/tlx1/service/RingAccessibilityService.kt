@@ -34,7 +34,9 @@ class RingAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val holdRunnables = mutableMapOf<String, Runnable>()
     private val holdFired = mutableSetOf<String>()
+    private val lastDownAt = mutableMapOf<String, Long>()
     private var audioManager: AudioManager? = null
+    private val debounceMs = 35L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -52,6 +54,7 @@ class RingAccessibilityService : AccessibilityService() {
         holdRunnables.values.forEach { handler.removeCallbacks(it) }
         holdRunnables.clear()
         holdFired.clear()
+        lastDownAt.clear()
     }
 
     override fun onInterrupt() {
@@ -83,6 +86,12 @@ class RingAccessibilityService : AccessibilityService() {
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || event.device!!.isExternal)
 
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val nowMs = SystemClock.uptimeMillis()
+            val prevMs = lastDownAt[keyName] ?: 0L
+            if (nowMs - prevMs in 1 until debounceMs) {
+                return true
+            }
+            lastDownAt[keyName] = nowMs
             ConfigRepository.recordSignal("$devName: kc=${event.keyCode} sc=${event.scanCode} -> $keyName")
         }
 

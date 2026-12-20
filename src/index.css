@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
@@ -6,14 +7,69 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+:root {
+  --wn-bg: #0e0f11;
+  --wn-surface: #15171b;
+  --wn-surface-alt: #1d2026;
+  --wn-border: #2a2e36;
+  --wn-border-strong: #3d434f;
+  --wn-text: #f2f4f7;
+  --wn-muted: #98a1ae;
+  --wn-accent: #f2f4f7;
+  --wn-accent-ink: #0e0f11;
+  --wn-ok: #22c55e;
+  --wn-warn: #f59e0b;
+  --wn-err: #ef4444;
+  --wn-radius: 10px;
+  --wn-radius-sm: 6px;
+  --wn-font-size: 14px;
+  --wn-pad: 18px;
+  --wn-gap: 14px;
+  --wn-border-width: 1px;
+  --wn-transition: 160ms;
+  --wn-body-font: "Manrope", system-ui, sans-serif;
+}
+
+html[data-density="compact"] {
+  --wn-pad: 12px;
+  --wn-gap: 10px;
+}
+
+html[data-density="cozy"] {
+  --wn-pad: 18px;
+  --wn-gap: 14px;
+}
+
+html[data-density="spacious"] {
+  --wn-pad: 24px;
+  --wn-gap: 20px;
+}
+
+html[data-animations="off"] *,
+html[data-animations="off"] *::before,
+html[data-animations="off"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
+
 @layer base {
   html,
   body,
   #root {
     min-height: 100%;
-    background-color: #0e0f11;
-    color: #f2f4f7;
-    font-family: var(--font-sans);
+    background-color: var(--wn-bg);
+    color: var(--wn-text);
+    font-family: var(--wn-body-font);
+    font-size: var(--wn-font-size);
     -webkit-font-smoothing: antialiased;
   }
 
@@ -22,22 +78,124 @@
   select,
   input,
   textarea {
-    outline-color: #f2f4f7;
+    outline-color: var(--wn-accent);
   }
 }
 
-/* Custom sleek dark scrollbar */
+.wn-panel {
+  background-color: var(--wn-surface);
+  border: var(--wn-border-width) solid var(--wn-border);
+  border-radius: var(--wn-radius);
+  padding: var(--wn-pad);
+  transition: background-color var(--wn-transition) ease, border-color var(--wn-transition) ease;
+}
+
+.wn-sub {
+  background-color: var(--wn-surface-alt);
+  border: var(--wn-border-width) solid var(--wn-border);
+  border-radius: var(--wn-radius-sm);
+}
+
+.wn-input {
+  background-color: var(--wn-surface-alt);
+  color: var(--wn-text);
+  border: var(--wn-border-width) solid var(--wn-border-strong);
+  border-radius: var(--wn-radius-sm);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.92em;
+  transition: border-color var(--wn-transition) ease;
+}
+
+.wn-input:focus-visible {
+  outline: 2px solid var(--wn-accent);
+  outline-offset: 1px;
+}
+
+.wn-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  background-color: var(--wn-surface-alt);
+  color: var(--wn-text);
+  border: var(--wn-border-width) solid var(--wn-border-strong);
+  border-radius: var(--wn-radius-sm);
+  padding: 0.5rem 0.95rem;
+  font-size: 0.88em;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity var(--wn-transition) ease, transform 120ms ease, background-color var(--wn-transition) ease, border-color var(--wn-transition) ease;
+}
+
+.wn-btn:hover:not(:disabled) {
+  border-color: var(--wn-accent);
+}
+
+.wn-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wn-btn:focus-visible {
+  outline: 2px solid var(--wn-accent);
+  outline-offset: 2px;
+}
+
+.wn-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wn-btn-primary {
+  background-color: var(--wn-accent);
+  color: var(--wn-accent-ink);
+  border-color: var(--wn-accent);
+}
+
+.wn-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.wn-btn-ghost {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--wn-muted);
+}
+
+.wn-btn-ghost:hover:not(:disabled) {
+  color: var(--wn-text);
+  background-color: var(--wn-surface-alt);
+  border-color: var(--wn-border);
+}
+
+.wn-divider {
+  border-color: var(--wn-border);
+}
+
+.wn-muted {
+  color: var(--wn-muted);
+}
+
+.wn-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
+
 ::-webkit-scrollbar-track {
-  background: #0e0f11;
+  background: var(--wn-bg);
 }
+
 ::-webkit-scrollbar-thumb {
-  background: #2a2e35;
+  background: var(--wn-border-strong);
   border-radius: 4px;
 }
+
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a404a;
+  background: var(--wn-muted);
 }

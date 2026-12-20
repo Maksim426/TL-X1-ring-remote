@@ -159,7 +159,12 @@ class WindowsRingService:
         while self._running:
             devs = WI.detect_tlx1_devices()
             if devs != self.devices:
+                had_devs = bool(self.devices)
                 self.devices = devs
+                if had_devs and not devs:
+                    with self._lock:
+                        self._pressed.clear()
+                    self.last_event = "Устройство TL-X1 отключено — состояние кнопок сброшено"
                 self._emit_state()
             time.sleep(2.0)
 
@@ -196,6 +201,8 @@ class WindowsRingService:
     def _on_key_event(self, kname: str, is_down: bool) -> bool:
         now = time.monotonic()
         with self._lock:
+            if kname in getattr(C, "FORBIDDEN_MODE_BUTTONS", frozenset()):
+                return False
             if self.learn_callback is not None and is_down:
                 if self.learn_until and now >= self.learn_until:
                     self.learn_callback = None
@@ -258,6 +265,8 @@ class WindowsRingService:
     def _on_burst_event(self, kname: str, detail: str, duration: float):
         now = time.monotonic()
         with self._lock:
+            if kname in getattr(C, "FORBIDDEN_MODE_BUTTONS", frozenset()):
+                return
             if self.learn_callback is not None:
                 if self.learn_until and now >= self.learn_until:
                     self.learn_callback = None
@@ -285,11 +294,13 @@ class WindowsRingService:
             mapped_keys = set(self.cfg["keymap"].values())
             mode_buttons = self.current_mode().get("buttons", {})
             eff_name = kname
-            if kname in mode_buttons:
-                action = mode_buttons.get(kname, "none")
-            elif kname in self._BURST_FALLBACK_SLOT:
-                slot = self._BURST_FALLBACK_SLOT[kname]
-                eff_name = self.cfg["keymap"].get(slot) or C.DEFAULT_KEYMAP.get(slot, kname)
+            slot = self._BURST_FALLBACK_SLOT.get(kname)
+            slot_key = (self.cfg["keymap"].get(slot) or C.DEFAULT_KEYMAP.get(slot, "")) if slot else ""
+            explicit_act = mode_buttons.get(kname, "none")
+            if explicit_act and explicit_act != "none":
+                action = explicit_act
+            elif slot_key:
+                eff_name = slot_key
                 action = mode_buttons.get(eff_name, "none")
             else:
                 action = "none"
@@ -298,7 +309,7 @@ class WindowsRingService:
             hold_s = max(0.25, self.settings.get("hold_ms", 700) / 1000.0)
             self.last_event = f"Кнопка {kname} ({detail})"
             self.recent_events.append(f"{time.strftime('%H:%M:%S')} {self.last_event}")
-            if (kname == mode_btn or eff_name == mode_btn) and duration >= hold_s:
+            if (kname == mode_btn or eff_name == mode_btn or (slot_key and slot_key == mode_btn)) and duration >= hold_s:
                 action = "mode:next"
         self._emit_state()
         if action and action != "none":
